@@ -547,6 +547,8 @@ class TestFailClosedGateHaltsInsteadOfBlocking:
         assert resp.verdict is Verdict.BLOCKING
         row = backend.upsert_completed_row.call_args.kwargs["row"]
         assert row.verdict is None
+        # The gate's own marker finding is not a finding about the code.
+        assert (row.blocking_count, row.suggestion_count) == (0, 0)
 
     async def test_missing_scanner_without_block_flag_stays_approve(self) -> None:
         """No gate fired: a never-installed scanner only loses coverage (surfaced
@@ -580,6 +582,38 @@ class TestFailClosedGateHaltsInsteadOfBlocking:
         row = backend.upsert_completed_row.call_args.kwargs["row"]
         assert row.verdict == "BLOCKING"
         assert row.blocking_count == 1
+
+    async def test_real_finding_round_stays_blocking_and_posts_non_success(self) -> None:
+        """A round that carries a real, non-coverage-gap finding keeps its BLOCKING verdict
+        even while a fail-closed gate fired, and the status the CLI posts for it is not one
+        a branch protection rule would read as passing."""
+        from argus.cli import _post_review
+
+        resp, backend, _ = await _run(
+            {
+                "response": _approve(),
+                "head_sha": HEAD,
+                "findings": [{"system_group": "g1", "failure_reason": "timeout"}],
+                "bench_config_changes": [".argus/x"],
+            }
+        )
+        assert resp.halt is None
+        assert resp.verdict is Verdict.BLOCKING
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert (row.blocking_count, row.suggestion_count) == (1, 0)
+
+        client = MagicMock()
+        client.get_pull_request.return_value = {"head_sha": HEAD}
+        with patch("argus.github_client.GitHubClient.for_writes", return_value=client):
+            _post_review(
+                "org/repo",
+                argparse.Namespace(post=False, commit_status=True, pr=7, sha=None),
+                resp,
+            )
+        sha, state, description = client.set_commit_status.call_args.args[1:4]
+        assert (sha, state) == (HEAD, "failure")
+        assert "BLOCKING" in description
 
     async def test_confirmed_blocking_finding_keeps_blocking_not_halt(self) -> None:
         real = Finding(

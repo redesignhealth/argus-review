@@ -481,10 +481,15 @@ def apply_reviewer_failure_gate(
         )
 
 
+# A fail-closed gate appends a finding of its own to the round. These categories mark the
+# gate, not a finding about the reviewed code, so they never count as a confirmed finding.
+GATE_MARKER_CATEGORIES = frozenset({"coverage-gap", "deterministic-precheck"})
+
+
 def compute_persisted_finding_counts(findings: list[Finding]) -> tuple[int, int]:
     """Count BLOCKING/SUGGESTION findings for the persisted
     ``blocking_count``/``suggestion_count`` columns, excluding
-    ``category == "coverage-gap"`` entries.
+    ``GATE_MARKER_CATEGORIES`` entries.
 
     Pulled out of ``graph.run_review`` for the same testability reason as
     :func:`build_degraded_coverage_labels`/:func:`reviewer_only_labels`.
@@ -494,15 +499,20 @@ def compute_persisted_finding_counts(findings: list[Finding]) -> tuple[int, int]
     not something a code change to the reviewed PR can ever resolve.
     Letting it inflate these two persisted counts would corrupt historical
     trend analysis with transient failures that have nothing to do with
-    the PR's actual quality. It remains fully visible in
-    ``response.findings``/``review_comment``; only these two aggregate
-    counts exclude it.
+    the PR's actual quality. The ``deterministic-precheck`` marker is the
+    scanner-failure gate's own note, excluded for the same reason. Both
+    remain fully visible in ``response.findings``/``review_comment``; only
+    these two aggregate counts exclude them.
     """
     blocking_count = sum(
-        1 for f in findings if f.severity.value == "BLOCKING" and f.category != "coverage-gap"
+        1
+        for f in findings
+        if f.severity.value == "BLOCKING" and f.category not in GATE_MARKER_CATEGORIES
     )
     suggestion_count = sum(
-        1 for f in findings if f.severity.value == "SUGGESTION" and f.category != "coverage-gap"
+        1
+        for f in findings
+        if f.severity.value == "SUGGESTION" and f.category not in GATE_MARKER_CATEGORIES
     )
     return blocking_count, suggestion_count
 

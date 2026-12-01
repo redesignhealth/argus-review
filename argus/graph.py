@@ -3884,9 +3884,6 @@ async def run_review(
     precheck_scanner_failures = result.get("precheck_scanner_failures", [])
     # A halt is a complete BLOCKING response: the gates below would only add dummy findings.
     halted = response.halt is not None
-    # Confirmed findings BEFORE the fail-closed gates below: those gates add only
-    # infrastructure markers, so this is what a reader would call the round's real findings.
-    confirmed_counts = compute_persisted_finding_counts(response.findings)
     gate_added_precheck_finding, failed_labels = (
         (False, [])
         if halted
@@ -3940,6 +3937,10 @@ async def run_review(
 
     # Use head_sha from graph state (populated for both PR and SHA mode)
     reviewed_sha = result.get("head_sha") or request.sha
+    # See compute_persisted_finding_counts' own docstring for why gate markers are excluded
+    # from these two persisted counts. Computed after every gate, because a gate can add a
+    # real finding (the bench-config one), and such a round must not read as finding-free.
+    blocking_count, suggestion_count = compute_persisted_finding_counts(response.findings)
 
     # A gate that forced BLOCKING this round, with no confirmed finding behind it, is a
     # halt, not a verdict: stored BLOCKING, that row is indistinguishable from a reviewed
@@ -3949,7 +3950,7 @@ async def run_review(
     degraded_halt = (
         not halted
         and response.verdict is Verdict.BLOCKING
-        and not any(confirmed_counts)
+        and not (blocking_count or suggestion_count)
         and bool(gate_added_precheck_finding or failed_reviewer_labels(findings_models))
     )
     if degraded_halt:
@@ -3980,13 +3981,6 @@ async def run_review(
 
     if not halted and response.verdict is Verdict.APPROVE:
         require_receipt(response.scope, reviewed_sha or "")
-
-    # See compute_persisted_finding_counts' own docstring for why
-    # "coverage-gap" findings are excluded from these two persisted counts. A degraded
-    # halt persists the pre-gate counts: its added findings are infrastructure markers.
-    blocking_count, suggestion_count = (
-        confirmed_counts if degraded_halt else compute_persisted_finding_counts(response.findings)
-    )
 
     logger.info(
         "Pipeline complete: verdict=%s, round=%d, cost=$%.4f, elapsed=%.1fs",
