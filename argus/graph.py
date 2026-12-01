@@ -78,6 +78,7 @@ from argus.models import (
     Finding,
     ReviewRequest,
     ReviewResponse,
+    ReviewHalt,
     RiskLevel,
     ScopeReceipt,
     Severity,
@@ -3882,6 +3883,9 @@ async def run_review(
     precheck_scanner_failures = result.get("precheck_scanner_failures", [])
     # A halt is a complete BLOCKING response: the gates below would only add dummy findings.
     halted = response.halt is not None
+    # Confirmed findings BEFORE the fail-closed gates below: those gates add only
+    # infrastructure markers, so this is what a reader would call the round's real findings.
+    confirmed_counts = compute_persisted_finding_counts(response.findings)
     gate_added_precheck_finding, failed_labels = (
         (False, [])
         if halted
@@ -3914,9 +3918,10 @@ async def run_review(
     # forced BLOCKING finding is included in persistence counts.
     bench_config_changes = result.get("bench_config_changes", [])
     bench_config_unconfirmed = result.get("bench_config_unconfirmed")
-    if not halted and apply_bench_config_change_gate(
+    bench_gate_fired = not halted and apply_bench_config_change_gate(
         response, bench_config_changes, unconfirmed_reason=bench_config_unconfirmed
-    ):
+    )
+    if bench_gate_fired:
         if bench_config_changes:
             logger.warning(
                 "Bench config change guard: forced verdict to BLOCKING (risk_level=%s) "
@@ -3934,12 +3939,49 @@ async def run_review(
 
     # Use head_sha from graph state (populated for both PR and SHA mode)
     reviewed_sha = result.get("head_sha") or request.sha
+
+    # A fail-closed gate that forced BLOCKING on lost coverage or on an unconfirmed
+    # self-config check, with no confirmed finding behind it, is a halt, not a verdict:
+    # stored BLOCKING, that row is indistinguishable from a reviewed BLOCKING round.
+    # A round that did confirm a finding keeps its real BLOCKING verdict.
+    degraded_halt = (
+        not halted
+        and not any(confirmed_counts)
+        and bool(gate_added_precheck_finding or failed_labels or bench_gate_fired)
+    )
+    if degraded_halt:
+        reasons = []
+        if failed_labels:
+            reasons.append(
+                "coverage was lost: "
+                + ", ".join(f"{label} ({reason})" for label, reason in failed_labels)
+            )
+        if bench_config_changes:
+            reasons.append(
+                "the reviewer bench configuration changed ("
+                + ", ".join(sorted(bench_config_changes))
+                + ") and needs human sign-off"
+            )
+        elif bench_config_unconfirmed:
+            reasons.append(
+                f"bench configuration detection could not be verified ({bench_config_unconfirmed})"
+            )
+        response.halt = ReviewHalt(
+            code="degraded_coverage",
+            detail="no finding was confirmed; " + "; ".join(reasons),
+            head_sha=reviewed_sha or "",
+        )
+        halted = True
+
     if not halted and response.verdict is Verdict.APPROVE:
         require_receipt(response.scope, reviewed_sha or "")
 
     # See compute_persisted_finding_counts' own docstring for why
-    # "coverage-gap" findings are excluded from these two persisted counts.
-    blocking_count, suggestion_count = compute_persisted_finding_counts(response.findings)
+    # "coverage-gap" findings are excluded from these two persisted counts. A degraded
+    # halt persists the pre-gate counts: its added findings are infrastructure markers.
+    blocking_count, suggestion_count = (
+        confirmed_counts if degraded_halt else compute_persisted_finding_counts(response.findings)
+    )
 
     logger.info(
         "Pipeline complete: verdict=%s, round=%d, cost=$%.4f, elapsed=%.1fs",

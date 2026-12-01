@@ -214,7 +214,11 @@ class ScopeReceipt(BaseModel):
 
 
 HaltCode = Literal[
-    "scope_split", "scope_unverified", "dispatch_budget_exceeded", "gap_fill_cap_exceeded"
+    "scope_split",
+    "scope_unverified",
+    "dispatch_budget_exceeded",
+    "gap_fill_cap_exceeded",
+    "degraded_coverage",
 ]
 
 

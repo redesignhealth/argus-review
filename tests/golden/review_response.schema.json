@@ -136,7 +136,8 @@
             "scope_split",
             "scope_unverified",
             "dispatch_budget_exceeded",
-            "gap_fill_cap_exceeded"
+            "gap_fill_cap_exceeded",
+            "degraded_coverage"
           ],
           "title": "Code",
           "type": "string"
