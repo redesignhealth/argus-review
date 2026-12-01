@@ -159,9 +159,45 @@ def require_receipt(scope: ScopeReceipt | None, head_sha: str) -> None:
         raise RuntimeError("refusing APPROVE: multi-behavior scope without a human override")
 
 
-def _inline(text: str) -> str:
+def inline_code_span(text: str) -> str:
     """Render untrusted model text as one short code span (no mentions, links, or markup)."""
     return "`" + " ".join(text.split())[:80].replace("`", "'") + "`"
+
+
+def halt_comment(
+    code: HaltCode,
+    detail: str,
+    progress: str,
+    *,
+    review_round: int = 1,
+    body: str | None = None,
+    split_suggestions: list[ScopeBehavior] | None = None,
+) -> str:
+    """Render the comment every halt carries.
+
+    ``progress`` is the caller's one-line account of how far the round got, without
+    the detail; ``body`` is the comment the round itself produced, for a halt
+    decided after a review already ran.
+    """
+    split = (split_suggestions or [])[:MAX_SPLIT_SUGGESTIONS]
+    lines = [
+        f"## Code Review — Round {review_round} — Halted (`{code}`)",
+        "",
+        f"{progress}: {detail}",
+    ]
+    if split:
+        lines += ["", "Suggested independently mergeable slices:"]
+        for b in split:
+            dep = (
+                f" (after: {', '.join(map(inline_code_span, b.depends_on))})"
+                if b.depends_on
+                else ""
+            )
+            lines.append(f"- {inline_code_span(b.title)}{dep}: {len(b.files)} file(s)")
+    if body is not None:
+        lines += ["", body]
+    lines += ["", "This is a BLOCKING halt, not a verdict on code quality."]
+    return "\n".join(lines)
 
 
 def halt_response(
@@ -177,21 +213,16 @@ def halt_response(
 ) -> ReviewResponse:
     """Build the BLOCKING/HIGH response for a halt; deliberately has no fabricated findings."""
     split = (split_suggestions or [])[:MAX_SPLIT_SUGGESTIONS]
-    lines = [
-        f"## Code Review — Round {review_round} — Halted (`{code}`)",
-        "",
-        f"Argus stopped before a full review at `{head_sha[:12]}`: {detail}",
-    ]
-    if split:
-        lines += ["", "Suggested independently mergeable slices:"]
-        for b in split:
-            dep = f" (after: {', '.join(map(_inline, b.depends_on))})" if b.depends_on else ""
-            lines.append(f"- {_inline(b.title)}{dep}: {len(b.files)} file(s)")
-    lines += ["", "This is a BLOCKING halt, not a verdict on code quality."]
     return ReviewResponse(
         verdict=Verdict.BLOCKING,
         risk_level=RiskLevel.HIGH,
-        review_comment="\n".join(lines),
+        review_comment=halt_comment(
+            code,
+            detail,
+            f"Argus stopped before a full review at `{head_sha[:12]}`",
+            review_round=review_round,
+            split_suggestions=split,
+        ),
         review_round=review_round,
         prior_review_id=prior_review_id,
         preflight_reason=f"halt: {code}",
