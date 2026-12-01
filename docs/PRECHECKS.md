@@ -135,9 +135,9 @@ round is a halt, not a verdict: it is stored as a `degraded_coverage`
 halt with a null verdict and zero blocking and suggestion counts, its
 comment's header reads `Halted` (`degraded_coverage`), and the CLI's
 verdict line still reads `BLOCKING` while `Findings:` reads `0 blocking` —
-the verdict the round still holds, not a count of findings. With
+the response's verdict, not a count of findings. With
 `--commit-status` the status posted is `failure`, described `Argus: HALT
-degraded_coverage`; without that flag nothing posts. A round that
+degraded_coverage`; without that flag no status posts. A round that
 confirmed a finding of its own keeps its real `BLOCKING` verdict. The
 round still blocks either way —
 only the shape of the record changes. A failed reviewer session halts
