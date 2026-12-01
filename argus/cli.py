@@ -575,6 +575,11 @@ def render_summary_block(response: "ReviewResponse", elapsed: float) -> str:
     This is a **frozen public contract**: the
     ``argus-review-loop`` skill screen-parses this exact block. Do not change
     the field order, labels, or spacing without updating the skill in lockstep.
+
+    ``Findings:`` counts come from ``compute_persisted_finding_counts``, so
+    gate markers (a coverage-gap or precheck-scanner-failure note) are
+    excluded: a round a gate forced to BLOCKING prints ``0 blocking`` on
+    purpose, and matches the count stored for that round.
     """
     # Lazy import: startup optimization so helpers.py is only loaded when rendering summary blocks
     from argus.helpers import compute_persisted_finding_counts

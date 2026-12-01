@@ -127,6 +127,26 @@ class TestRenderSummaryBlock:
         assert expected_suggestions == 1
         assert "Findings:   1 blocking, 1 suggestions" in block
 
+    def test_render_summary_block_prints_zero_blocking_for_scanner_failure_gate(self) -> None:
+        """A gate-forced BLOCKING round with no confirmed finding prints 0 blocking.
+
+        The gate's note is not a finding about the reviewed code, so the frozen
+        summary block reads ``0 blocking`` while the verdict stays BLOCKING.
+        """
+        response = _fixture_response()
+        response.findings = [
+            Finding(
+                severity=Severity.BLOCKING,
+                category="precheck-scanner-failure",
+                file=None,
+                line=None,
+                description="Precheck scanner `semgrep` failed (scanner_error)",
+            )
+        ]
+        block = render_summary_block(response, elapsed=60.0)
+        assert "Verdict:    BLOCKING" in block
+        assert "Findings:   0 blocking, 0 suggestions" in block
+
 
 class TestRenderReviewOutput:
     def test_matches_pre_refactor_print_sequence_exactly(self) -> None:

@@ -242,7 +242,7 @@ def reviewer_only_labels(failed_labels: list[tuple[str, str]]) -> list[tuple[str
 
     **Call this ONLY when the caller has confirmed
     ``apply_precheck_scanner_failure_gate`` already added its own
-    BLOCKING/deterministic-precheck finding for the same precheck
+    BLOCKING/precheck-scanner-failure finding for the same precheck
     failures this round** (i.e. its return value was ``True`` --
     :func:`apply_precheck_gate_and_surface_degraded_coverage` calls the
     gate before this function specifically so that fact is known; that
@@ -286,7 +286,7 @@ def build_degraded_coverage_findings(
     (non-``gate_added_precheck_finding``) path. Passing precheck entries
     through to this function is intended behavior in that case, not an
     edge case: a failed precheck scanner is only ever additionally
-    surfaced as its own BLOCKING/deterministic-precheck finding by
+    surfaced as its own BLOCKING/precheck-scanner-failure finding by
     ``apply_precheck_scanner_failure_gate`` when
     ``ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE`` is set AND that gate
     actually fired this round; in every other case (the default config),
