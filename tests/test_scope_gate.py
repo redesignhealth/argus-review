@@ -584,7 +584,9 @@ class TestFailClosedGateHaltsInsteadOfBlocking:
         row = backend.upsert_completed_row.call_args.kwargs["row"]
         assert row.verdict == "APPROVE"
 
-    async def test_gate_forced_round_with_only_a_suggestion_is_not_haltered(self) -> None:
+    async def test_gate_forced_round_with_only_a_suggestion_stays_blocking_not_halt(
+        self,
+    ) -> None:
         """Deliberate: a halt needs a round that confirmed nothing at all, so a
         suggestion of its own keeps this a BLOCKING verdict. Pinned because a reader
         could reasonably expect "no blocking finding" to be the test instead."""

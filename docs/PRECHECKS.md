@@ -133,10 +133,13 @@ meant to cover) doesn't trigger it.
 When the flag fires on a round that confirmed no finding of its own, that
 round is a halt, not a verdict: it is stored as a `degraded_coverage`
 halt with a null verdict and zero blocking and suggestion counts, its
-comment's header reads `Halted` (`degraded_coverage`), and the CLI prints
-`0 blocking` while the commit status is `failure`, described `Argus:
-HALT degraded_coverage`. A round that confirmed a finding of its own
-keeps its real `BLOCKING` verdict. The round still blocks either way —
+comment's header reads `Halted` (`degraded_coverage`), and the CLI's
+verdict line still reads `BLOCKING` while `Findings:` reads `0 blocking` —
+the verdict the round still holds, not a count of findings. With
+`--commit-status` the status posted is `failure`, described `Argus: HALT
+degraded_coverage`; without that flag nothing posts. A round that
+confirmed a finding of its own keeps its real `BLOCKING` verdict. The
+round still blocks either way —
 only the shape of the record changes. A failed reviewer session halts
 the same way. CHANGELOG states the same change.
 
