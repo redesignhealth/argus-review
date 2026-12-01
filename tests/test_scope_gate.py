@@ -584,6 +584,31 @@ class TestFailClosedGateHaltsInsteadOfBlocking:
         row = backend.upsert_completed_row.call_args.kwargs["row"]
         assert row.verdict == "APPROVE"
 
+    async def test_gate_forced_round_with_only_a_suggestion_is_not_haltered(self) -> None:
+        """Deliberate: a halt needs a round that confirmed nothing at all, so a
+        suggestion of its own keeps this a BLOCKING verdict. Pinned because a reader
+        could reasonably expect "no blocking finding" to be the test instead."""
+        from argus.config import clear_cache
+
+        suggestion = Finding(
+            severity=Severity.SUGGESTION, category="style", file="a.py", description="x"
+        )
+        with patch.dict("os.environ", {"ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE": "1"}):
+            clear_cache()
+            resp, backend, _ = await _run(
+                {
+                    "response": _approve(findings=[suggestion]),
+                    "head_sha": HEAD,
+                    "precheck_scanner_failures": ["zizmor"],
+                }
+            )
+            clear_cache()
+        assert resp.halt is None
+        assert resp.verdict is Verdict.BLOCKING
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert (row.blocking_count, row.suggestion_count) == (0, 1)
+
     async def test_bench_gate_round_keeps_blocking_and_counts_its_finding(self) -> None:
         resp, backend, _ = await _run(
             {"response": _approve(), "head_sha": HEAD, "bench_config_changes": [".argus/x"]}

@@ -130,6 +130,16 @@ precheck scanner failures specifically — a killed/timed-out LLM reviewer
 session (a different, pre-existing failure class this flag was never
 meant to cover) doesn't trigger it.
 
+When the flag fires on a round that confirmed no finding of its own, that
+round is a halt, not a verdict: it is stored as a `degraded_coverage`
+halt with a null verdict and zero blocking and suggestion counts, its
+comment's header reads `Halted` (`degraded_coverage`), and the CLI prints
+`0 blocking` while the commit status is `failure`, described `Argus:
+HALT degraded_coverage`. A round that confirmed a finding of its own
+keeps its real `BLOCKING` verdict. The round still blocks either way —
+only the shape of the record changes. A failed reviewer session halts
+the same way. CHANGELOG states the same change.
+
 ## Stock rule sources vs. custom/mined rules
 
 `run_precheck` runs several independent scanners and merges their findings
