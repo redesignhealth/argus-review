@@ -43,6 +43,7 @@ from argus.helpers import (
     apply_bench_config_change_gate,
     apply_precheck_gate_and_surface_degraded_coverage,
     compute_persisted_finding_counts,
+    failed_reviewer_labels,
     filter_diff_for_files,
 )
 from argus.llm.models import ALIAS_MAP, CLAUDE_DEFAULT, CLAUDE_FRONTIER, CLAUDE_MINI
@@ -3940,36 +3941,40 @@ async def run_review(
     # Use head_sha from graph state (populated for both PR and SHA mode)
     reviewed_sha = result.get("head_sha") or request.sha
 
-    # A fail-closed gate that forced BLOCKING on lost coverage or on an unconfirmed
-    # self-config check, with no confirmed finding behind it, is a halt, not a verdict:
-    # stored BLOCKING, that row is indistinguishable from a reviewed BLOCKING round.
+    # A gate that forced BLOCKING this round, with no confirmed finding behind it, is a
+    # halt, not a verdict: stored BLOCKING, that row is indistinguishable from a reviewed
+    # BLOCKING round. Only a gate that actually fired counts -- lost coverage with every
+    # gate off (a missing scanner, block-on-failure unset) leaves the round's own verdict.
     # A round that did confirm a finding keeps its real BLOCKING verdict.
     degraded_halt = (
         not halted
+        and response.verdict is Verdict.BLOCKING
         and not any(confirmed_counts)
-        and bool(gate_added_precheck_finding or failed_labels or bench_gate_fired)
+        and bool(gate_added_precheck_finding or failed_reviewer_labels(findings_models))
     )
     if degraded_halt:
-        reasons = []
-        if failed_labels:
-            reasons.append(
-                "coverage was lost: "
-                + ", ".join(f"{label} ({reason})" for label, reason in failed_labels)
-            )
-        if bench_config_changes:
-            reasons.append(
-                "the reviewer bench configuration changed ("
-                + ", ".join(sorted(bench_config_changes))
-                + ") and needs human sign-off"
-            )
-        elif bench_config_unconfirmed:
-            reasons.append(
-                f"bench configuration detection could not be verified ({bench_config_unconfirmed})"
-            )
+        detail = "no finding was confirmed; coverage was lost: " + ", ".join(
+            f"{label} ({reason})" for label, reason in failed_labels
+        )
         response.halt = ReviewHalt(
             code="degraded_coverage",
-            detail="no finding was confirmed; " + "; ".join(reasons),
+            detail=detail,
             head_sha=reviewed_sha or "",
+        )
+        # Same halt framing as scope.halt_response, around the body this round did
+        # produce: a comment reading only "**Verdict**: BLOCKING" would hide the halt.
+        response.preflight_reason = "halt: degraded_coverage"
+        response.review_comment = "\n".join(
+            [
+                f"## Code Review \u2014 Round {response.review_round} \u2014 "
+                "Halted (`degraded_coverage`)",
+                "",
+                f"Argus completed the round at `{(reviewed_sha or '')[:12]}`: {detail}",
+                "",
+                response.review_comment,
+                "",
+                "This is a BLOCKING halt, not a verdict on code quality.",
+            ]
         )
         halted = True
 

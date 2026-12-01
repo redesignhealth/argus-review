@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -525,6 +526,11 @@ class TestFailClosedGateHaltsInsteadOfBlocking:
         assert resp.halt is not None and resp.halt.code == "degraded_coverage"
         assert "g1" in resp.halt.detail and "timeout" in resp.halt.detail
         assert resp.verdict is Verdict.BLOCKING  # never reads as APPROVE anywhere
+        assert resp.preflight_reason == "halt: degraded_coverage"
+        assert resp.review_comment.startswith(
+            "## Code Review — Round 1 — Halted (`degraded_coverage`)"
+        )
+        assert "This is a BLOCKING halt" in resp.review_comment
         row = backend.upsert_completed_row.call_args.kwargs["row"]
         assert row.verdict is None
         assert (row.blocking_count, row.suggestion_count) == (0, 0)
@@ -542,14 +548,38 @@ class TestFailClosedGateHaltsInsteadOfBlocking:
         row = backend.upsert_completed_row.call_args.kwargs["row"]
         assert row.verdict is None
 
-    async def test_bench_gate_round_stores_halt_not_blocking(self) -> None:
+    async def test_missing_scanner_without_block_flag_stays_approve(self) -> None:
+        """No gate fired: a never-installed scanner only loses coverage (surfaced
+        in the comment), so the round's own APPROVE verdict must stand."""
+        from argus.config import clear_cache
+
+        with patch.dict("os.environ"):
+            os.environ.pop("ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE", None)
+            clear_cache()
+            resp, backend, _ = await _run(
+                {
+                    "response": _approve(),
+                    "head_sha": HEAD,
+                    "findings": [],
+                    "precheck_missing_scanners": ["semgrep"],
+                    "scope": _scope_dict(),
+                }
+            )
+        assert resp.halt is None
+        assert resp.verdict is Verdict.APPROVE
+        assert "semgrep" in resp.review_comment  # lost coverage stays visible
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "APPROVE"
+
+    async def test_bench_gate_round_keeps_blocking_and_counts_its_finding(self) -> None:
         resp, backend, _ = await _run(
             {"response": _approve(), "head_sha": HEAD, "bench_config_changes": [".argus/x"]}
         )
-        assert resp.halt is not None and ".argus/x" in resp.halt.detail
+        assert resp.halt is None
         assert resp.verdict is Verdict.BLOCKING
         row = backend.upsert_completed_row.call_args.kwargs["row"]
-        assert row.verdict is None
+        assert row.verdict == "BLOCKING"
+        assert row.blocking_count == 1
 
     async def test_confirmed_blocking_finding_keeps_blocking_not_halt(self) -> None:
         real = Finding(

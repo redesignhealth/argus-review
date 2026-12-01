@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A round that a fail-closed gate forced to `BLOCKING` while it had confirmed no finding now halts with `degraded_coverage` instead of being stored as a reviewed `BLOCKING` round. Covers a crashed or timed-out reviewer or precheck scanner (`ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE`), and a bench configuration change or an unconfirmed bench detection. The round keeps its `BLOCKING` verdict and its rendered comment, is stored with a null verdict, and counts zero blocking and zero suggestion findings. A round that did confirm a finding keeps its real `BLOCKING` verdict.
+- A round that a fail-closed gate forced to `BLOCKING` while it had confirmed no finding now halts with `degraded_coverage` instead of being stored as a reviewed `BLOCKING` round. Only a gate that actually fired counts: a crashed or timed-out reviewer session, or a precheck scanner that failed with `ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE` set. The round is stored with a null verdict and zero finding and suggestion counts, and its comment now opens with the same `Halted` header and carries the same `halt: degraded_coverage` preflight reason as every other halt. A round that did confirm a finding keeps its real `BLOCKING` verdict. A bench-configuration change, or a scanner that is only missing while the flag is unset, stays outside this halt: the bench gate keeps a real `BLOCKING` with its finding counted, and a missing scanner keeps the verdict the review reached.
 
 ## [0.5.0] - 2026-11-24
 
