@@ -406,6 +406,17 @@ def _approve(**over: Any) -> dict[str, Any]:
     ).model_dump()
 
 
+def _blocking(findings: list[Finding]) -> dict[str, Any]:
+    """The response ``_node_precheck_fail`` builds on a verified rule hit."""
+    return ReviewResponse(
+        verdict=Verdict.BLOCKING,
+        risk_level=RiskLevel.HIGH,
+        findings=findings,
+        review_comment="blocked before review",
+        preflight_reason="deterministic precheck fast-fail (verified rule hit, no LLM spend)",
+    ).model_dump()
+
+
 class TestRunReviewHaltAndReceipt:
     async def test_halt_persists_null_verdict_completed_and_skips_gates(self) -> None:
         from argus.scope import halt_response
@@ -630,6 +641,51 @@ class TestFailClosedGateHaltsInsteadOfBlocking:
         row = backend.upsert_completed_row.call_args.kwargs["row"]
         assert row.verdict == "BLOCKING"
         assert row.blocking_count == 1
+
+    async def test_real_deterministic_precheck_finding_keeps_blocking_not_halt(self) -> None:
+        """A real verified-rule hit (a confirmed code violation, category
+        deterministic-precheck) is not a gate marker: with a reviewer timed out
+        alongside it, the round keeps its BLOCKING verdict and counts the hit."""
+        verified = Finding(
+            severity=Severity.BLOCKING,
+            category="deterministic-precheck",
+            file="a.py",
+            line=3,
+            description="no-hardcoded-secret",
+        )
+        resp, backend, _ = await _run(
+            {
+                "response": _blocking(findings=[verified]),
+                "head_sha": HEAD,
+                "findings": [{"system_group": "g1", "failure_reason": "timeout"}],
+            }
+        )
+        assert resp.halt is None
+        assert resp.verdict is Verdict.BLOCKING
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert (row.blocking_count, row.suggestion_count) == (1, 0)
+
+    async def test_fast_fail_round_counts_its_verified_hit(self) -> None:
+        """A precheck fast-fail round stores BLOCKING with its hit counted, as before."""
+        verified = Finding(
+            severity=Severity.BLOCKING,
+            category="deterministic-precheck",
+            file="a.py",
+            line=3,
+            description="no-hardcoded-secret",
+        )
+        resp, backend, _ = await _run(
+            {
+                "response": _blocking(findings=[verified]),
+                "head_sha": HEAD,
+                "findings": [],
+            }
+        )
+        assert resp.halt is None
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert (row.blocking_count, row.suggestion_count) == (1, 0)
 
 
 # ---------------------------------------------------------------------------

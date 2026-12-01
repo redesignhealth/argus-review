@@ -94,6 +94,7 @@ from argus.supplied_diff import (
 from argus.scope import (
     SCOPE_PROMPT,
     SHA40,
+    _inline,
     validate_expect_head_sha,
     ScopeAssessment,
     ScopeUnverified,
@@ -3916,10 +3917,9 @@ async def run_review(
     # forced BLOCKING finding is included in persistence counts.
     bench_config_changes = result.get("bench_config_changes", [])
     bench_config_unconfirmed = result.get("bench_config_unconfirmed")
-    bench_gate_fired = not halted and apply_bench_config_change_gate(
+    if not halted and apply_bench_config_change_gate(
         response, bench_config_changes, unconfirmed_reason=bench_config_unconfirmed
-    )
-    if bench_gate_fired:
+    ):
         if bench_config_changes:
             logger.warning(
                 "Bench config change guard: forced verdict to BLOCKING (risk_level=%s) "
@@ -3954,8 +3954,10 @@ async def run_review(
         and bool(gate_added_precheck_finding or failed_reviewer_labels(findings_models))
     )
     if degraded_halt:
+        # Each label is planner-generated free text, so it goes in as one code span: a raw
+        # newline (or a link/mention) would break the Halted block this line sits in.
         detail = "no finding was confirmed; coverage was lost: " + ", ".join(
-            f"{label} ({reason})" for label, reason in failed_labels
+            f"{_inline(label)} ({reason})" for label, reason in failed_labels
         )
         response.halt = ReviewHalt(
             code="degraded_coverage",

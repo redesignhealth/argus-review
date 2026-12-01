@@ -362,7 +362,7 @@ def coverage_gap_findings_for_round(
     encoding the fix for a round-3 Argus BLOCKING finding on this PR:
     ``reviewer_only_labels`` must be applied ONLY when
     ``apply_precheck_scanner_failure_gate`` already added its own
-    BLOCKING/deterministic-precheck finding for the same precheck
+    BLOCKING/precheck-scanner-failure finding for the same precheck
     failures this round (``gate_added_precheck_finding``).
 
     Unconditionally filtering ``precheck:``-prefixed entries (an earlier
@@ -483,7 +483,10 @@ def apply_reviewer_failure_gate(
 
 # A fail-closed gate appends a finding of its own to the round. These categories mark the
 # gate, not a finding about the reviewed code, so they never count as a confirmed finding.
-GATE_MARKER_CATEGORIES = frozenset({"coverage-gap", "deterministic-precheck"})
+# Deliberately NOT {"deterministic-precheck"}: that category is also a verified rule hit from
+# the fast-fail node (graph._node_precheck_fail), which is a confirmed code violation.
+PRECHECK_SCANNER_FAILURE_CATEGORY = "precheck-scanner-failure"
+GATE_MARKER_CATEGORIES = frozenset({"coverage-gap", PRECHECK_SCANNER_FAILURE_CATEGORY})
 
 
 def compute_persisted_finding_counts(findings: list[Finding]) -> tuple[int, int]:
@@ -499,8 +502,8 @@ def compute_persisted_finding_counts(findings: list[Finding]) -> tuple[int, int]
     not something a code change to the reviewed PR can ever resolve.
     Letting it inflate these two persisted counts would corrupt historical
     trend analysis with transient failures that have nothing to do with
-    the PR's actual quality. The ``deterministic-precheck`` marker is the
-    scanner-failure gate's own note, excluded for the same reason. Both
+    the PR's actual quality. The ``precheck-scanner-failure`` marker is
+    the scanner-failure gate's own note, excluded for the same reason. Both
     remain fully visible in ``response.findings``/``review_comment``; only
     these two aggregate counts exclude them.
     """
@@ -592,7 +595,7 @@ def apply_precheck_scanner_failure_gate(
     response.findings.append(
         Finding(
             severity=Severity.BLOCKING,
-            category="deterministic-precheck",
+            category=PRECHECK_SCANNER_FAILURE_CATEGORY,
             file=None,
             line=None,
             description=note,
