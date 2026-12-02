@@ -54,7 +54,12 @@ Router platform: the same loop serves the ``openai-router`` bench platform
 client points and what it sends: ``ARGUS_ROUTER_BASE_URL`` /
 ``ARGUS_ROUTER_API_KEY`` (never ``OPENAI_BASE_URL`` / ``OPENAI_API_KEY``, see
 ``_client_credentials``), the model id passed through verbatim, and cost
-reported as 0.0 (unknown) rather than looked up in a price table.
+taken from the router's own ``usage.cost`` (0.0 when absent) rather than a price
+table. A router does not replay a prior response server-side, so router sessions
+are stateless: every turn sends ``store=False`` and the whole conversation
+(user input, every earlier output item, then the new tool outputs) with no
+``previous_response_id``; ``openai-responses`` keeps stateful chaining. The
+distinct models that actually served the calls are logged once per session.
 
 Prompt caching: OpenAI's Responses API uses automatic, server-side prefix
 prompt caching (for prompts >= 1024 tokens) without requiring manual cache
@@ -402,6 +407,14 @@ def _build_client(
     return wrap_openai(AsyncOpenAI(**client_kwargs))
 
 
+def _replayable_item(item: Any) -> Any:
+    """Convert a response output item to a plain dict for replay as ``input``."""
+    dump = getattr(item, "model_dump", None)
+    if callable(dump):
+        return dump(mode="json", exclude_none=True)
+    return item
+
+
 def _client_credentials(entry: BenchEntry, settings: Any) -> tuple[str | None, str | None]:
     """Return ``(api_key, base_url)`` for this entry's platform.
 
@@ -470,6 +483,11 @@ async def _run_turns(
     usage_input_total = 0
     usage_output_total = 0
     usage_cached_total = 0
+    router_cost_total = 0.0
+    served_models: list[str] = []
+    stateless = entry.platform == ROUTER_PLATFORM
+    # Stateless (router) sessions replay the whole conversation every turn.
+    history: list[Any] = [{"role": "user", "content": user_message}]
 
     def _build_result(
         failure_reason: Literal["timeout", "worker_crashed", "turn_budget_exhausted"] | None,
@@ -486,9 +504,10 @@ async def _run_turns(
         output_tokens = usage_output_total
         # Router model ids are opaque and account-specific, and a router bills
         # by its own rates, so a price-table hit for a same-named public model
-        # would be a guess. Report cost as unknown (0.0), never invent a price.
+        # would be a guess. Use the cost the router itself reports in
+        # ``usage.cost`` (0.0 when it reports none); never consult the price table.
         cost_usd = (
-            0.0
+            router_cost_total
             if entry.platform == ROUTER_PLATFORM
             else estimate_cost_usd(
                 model=model,
@@ -553,7 +572,12 @@ async def _run_turns(
                         "instructions": system_prompt,
                         "tools": _TOOL_SCHEMAS,
                     }
-                    if _turn == 0:
+                    if stateless:
+                        # A router does not replay the prior response server-side, so
+                        # send the full conversation each turn and never chain.
+                        create_kwargs["store"] = False
+                        create_kwargs["input"] = list(history)
+                    elif _turn == 0:
                         create_kwargs["input"] = user_message
                     else:
                         create_kwargs["input"] = tool_outputs
@@ -569,6 +593,12 @@ async def _run_turns(
                         details = getattr(usage, "input_tokens_details", None)
                         if details is not None:
                             usage_cached_total += getattr(details, "cached_tokens", 0) or 0
+                        turn_cost = getattr(usage, "cost", None)
+                        if isinstance(turn_cost, (int, float)) and not isinstance(turn_cost, bool):
+                            router_cost_total += float(turn_cost)
+                    served = getattr(response, "model", None)
+                    if stateless and isinstance(served, str) and served not in served_models:
+                        served_models.append(served)
 
                     output_items = getattr(response, "output", None) or []
 
@@ -619,6 +649,11 @@ async def _run_turns(
                         )
                         break
 
+                    if stateless:
+                        # Replay this turn's output items (reasoning, message and
+                        # function_call alike) in order; the matching
+                        # function_call_output items are appended below.
+                        history.extend(_replayable_item(item) for item in output_items)
                     tool_outputs = []
                     finished = False
                     for call in function_calls:
@@ -673,6 +708,8 @@ async def _run_turns(
                     if _mid_budget_nudge_turn is not None and _turn + 1 == _mid_budget_nudge_turn:
                         tool_outputs.append({"role": "user", "content": _MID_BUDGET_NUDGE})
 
+                    if stateless:
+                        history.extend(tool_outputs)
                     previous_response_id = getattr(response, "id", None)
                 else:
                     # `for...else`: only reached if every iteration executed a
@@ -708,6 +745,13 @@ async def _run_turns(
         )
         return _build_result("worker_crashed")
     finally:
+        if served_models:
+            logger.info(
+                "Router session [%s] requested model=%s, served by: %s",
+                label or "unlabeled",
+                model,
+                ", ".join(served_models),
+            )
         try:
             await asyncio.shield(client.close())
         except Exception as exc:  # noqa: BLE001

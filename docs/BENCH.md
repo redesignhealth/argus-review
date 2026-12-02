@@ -120,8 +120,15 @@ and `ARGUS_SESSION_TIMEOUT`), pointed at the router:
   and is not checked against a model family (`gpt-`, `claude-`, ...). Only its
   shape is validated: 1-128 characters, starting with a letter or digit, then
   letters, digits and `. _ : / @ + -`.
-- Cost is reported as 0.0 (unknown). Argus does not look up a price for a router
-  model id, because the router bills by its own rates.
+- Cost is the sum of the `usage.cost` value the router reports on each response.
+  If a response carries none it counts as 0.0 (unknown). Argus never looks up a
+  price for a router model id, because the router bills by its own rates.
+- Router sessions are stateless: every turn sends `store=false` and the whole
+  conversation (the user input, every earlier output item including `reasoning`
+  items, then the new tool outputs) with no `previous_response_id`. The turn cap
+  and `ARGUS_SESSION_TIMEOUT` still apply; the price of statelessness is that the
+  input grows each turn. The models that actually served the calls (an
+  auto-routing id may resolve to another model) are logged once per session.
 
 Select it from the command line or environment when bench overrides are
 disabled (`ARGUS_NO_BENCH_OVERRIDES=1`), where a bench file cannot be used:
@@ -142,8 +149,7 @@ validators and lite-review path keep their direct-provider models. The stored
 `subagent_model` records the model the bulk reviewers ran on
 (`openai-router:<model id>` for a router).
 
-The router must support tool (function) calling and `previous_response_id`
-chaining, because each turn sends only the new tool outputs.
+The router must support tool (function) calling in the Responses format.
 
 Bench configuration is validated once when it is loaded, before review work
 starts. Unknown top-level or table keys, invalid platforms or caching values,

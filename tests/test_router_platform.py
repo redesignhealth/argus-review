@@ -349,3 +349,102 @@ def test_check_settings_does_not_require_router_keys_otherwise() -> None:
             ARGUS_ROUTER_BASE_URL=None,
         )
     )
+
+
+# --- stateless replay, cost and served models --------------------------------
+
+
+def _reasoning_item(rid: str = "rs_1") -> Any:
+    from openai.types.responses import ResponseReasoningItem
+
+    return ResponseReasoningItem(id=rid, type="reasoning", summary=[])
+
+
+def _resp_with_cost(response: Any, cost: Any = None, model: str | None = None) -> Any:
+    if cost is not None:
+        response.usage = _make_usage(10, 5).model_copy(update={"cost": cost})
+    else:
+        response.usage = _make_usage(10, 5)
+    if model is not None:
+        response.model = model
+    return response
+
+
+async def _run(entry: BenchEntry, responses: list[Any], tmp_path: Any) -> tuple[Any, MagicMock]:
+    client = _make_fake_client(responses)
+    with patch("argus.openai_runner._build_client", return_value=client):
+        result = await run_session_openai(
+            entry=entry,
+            system_prompt="s",
+            user_message="review it",
+            settings=_settings(),
+            repo_root=str(tmp_path),
+        )
+    return result, client
+
+
+def _two_turns() -> list[Any]:
+    first = _make_response(calls=[("glob_files", {"pattern": "*.py"})], resp_id="resp_1")
+    first.output = [_reasoning_item(), *first.output]
+    second = _make_response(calls=[("finish_review", {"files_explored": []})], resp_id="resp_2")
+    return [first, second]
+
+
+@pytest.mark.asyncio
+async def test_router_replays_whole_conversation_statelessly(tmp_path: Any) -> None:
+    _, client = await _run(_entry(), _two_turns(), tmp_path)
+    calls = [c.kwargs for c in client.responses.create.call_args_list]
+    assert len(calls) == 2
+    for kw in calls:
+        assert kw["store"] is False
+        assert "previous_response_id" not in kw
+        assert kw["instructions"] and kw["tools"]
+    first_input = calls[0]["input"]
+    assert first_input[0] == {"role": "user", "content": "review it"}
+    second_input = calls[1]["input"]
+    types = [i.get("type") or i.get("role") for i in second_input]
+    assert types == ["user", "reasoning", "function_call", "function_call_output"]
+    assert second_input[2]["call_id"] == second_input[3]["call_id"]
+
+
+@pytest.mark.asyncio
+async def test_direct_openai_responses_stays_stateful(tmp_path: Any) -> None:
+    entry = BenchEntry("system-generalist", "openai-responses", "gpt-mini", "pr-review-subagent")
+    _, client = await _run(entry, _two_turns(), tmp_path)
+    first, second = (c.kwargs for c in client.responses.create.call_args_list)
+    assert first["input"] == "review it" and "store" not in first
+    assert second["previous_response_id"] == "resp_1"
+    assert [i["type"] for i in second["input"]] == ["function_call_output"]
+
+
+@pytest.mark.asyncio
+async def test_router_cost_summed_from_usage_cost(tmp_path: Any) -> None:
+    r1, r2 = _two_turns()
+    _resp_with_cost(r1, 0.25)
+    _resp_with_cost(r2, 0.5)
+    result, _ = await _run(_entry(), [r1, r2], tmp_path)
+    assert result.cost_usd == pytest.approx(0.75)
+
+
+@pytest.mark.asyncio
+async def test_router_cost_falls_back_to_zero_when_absent(tmp_path: Any) -> None:
+    r1, r2 = _two_turns()
+    _resp_with_cost(r1)
+    _resp_with_cost(r2, "n/a")
+    result, _ = await _run(_entry(), [r1, r2], tmp_path)
+    assert result.cost_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_router_logs_distinct_served_models(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    r1, r2 = _two_turns()
+    _resp_with_cost(r1, model="vendor/served-a")
+    _resp_with_cost(r2, model="vendor/served-b")
+    with caplog.at_level(logging.INFO, logger="argus.openai_runner"):
+        await _run(_entry(), [r1, r2], tmp_path)
+    line = next(m for m in caplog.messages if "served by" in m)
+    assert "vendor/served-a, vendor/served-b" in line and ROUTER_MODEL in line
