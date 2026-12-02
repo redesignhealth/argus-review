@@ -3685,14 +3685,15 @@ def _looks_like_missing_schema_object(exc: Exception) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _bulk_reviewer_model_label() -> str:
+def _bulk_reviewer_model_label() -> str | None:
     """Stored ``subagent_model``: the model the bulk reviewers actually ran on.
 
     Resolved from the same bench entry every bulk reviewer uses. Claude, Gemini
     and OpenAI aliases are stored as their concrete model id (the family prefix
     already identifies the provider); a router model id is opaque, so it is
-    stored as ``openai-router:<id>``. Falls back to ``CLAUDE_DEFAULT`` (the old
-    constant) if the bench cannot be resolved, since this is a record, not a gate.
+    stored as ``openai-router:<id>``. Returns ``None`` (the column is nullable) if the
+    bench cannot be resolved: this is a record, not a gate, and a plausible but
+    wrong label would be worse than none.
     """
     from argus import bench
     from argus.llm.models import resolve as resolve_model_alias
@@ -3706,7 +3707,7 @@ def _bulk_reviewer_model_label() -> str:
         logger.warning(
             "Could not resolve the bulk reviewer model for the review record", exc_info=True
         )
-        return CLAUDE_DEFAULT
+        return None
 
 
 async def run_review(

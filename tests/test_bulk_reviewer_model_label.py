@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -30,7 +31,7 @@ def _settings(**kw: Any) -> MagicMock:
     return s
 
 
-def _label(settings: MagicMock) -> str:
+def _label(settings: MagicMock) -> str | None:
     with patch("argus.graph.get_settings", return_value=settings):
         return graph._bulk_reviewer_model_label()
 
@@ -52,8 +53,13 @@ def test_router_records_platform_and_opaque_id() -> None:
     assert _label(s) == "openai-router:some-router-model"
 
 
-def test_unresolvable_bench_falls_back_to_claude_default() -> None:
-    from argus.llm.models import CLAUDE_DEFAULT
-
+def test_unresolvable_bench_records_no_model_and_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     s = _settings(ARGUS_SPECIALIST_PLATFORM="openai-router")  # model missing -> bench ValueError
-    assert _label(s) == CLAUDE_DEFAULT
+    with caplog.at_level(logging.WARNING, logger="argus.graph"):
+        assert _label(s) is None
+    assert any(
+        "Could not resolve the bulk reviewer model" in r.getMessage() and r.exc_info
+        for r in caplog.records
+    )

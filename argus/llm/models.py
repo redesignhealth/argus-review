@@ -63,9 +63,12 @@ Tier semantics:
 Runtime overrides:
     ``ARGUS_SPECIALIST_MODEL`` (``--specialist-model``) overrides
     ``CLAUDE_DEFAULT`` -- the model used by the system reviewer, specialist
-    reviewers, the writer, and the lite-review path. When
-    ``ARGUS_SPECIALIST_PLATFORM`` names a non-Claude platform, the model is
-    for the bulk reviewers only and ``CLAUDE_DEFAULT`` is left alone.
+    reviewers, the writer, and the lite-review path -- unless
+    ``ARGUS_SPECIALIST_PLATFORM`` names a non-Claude platform, in which case the
+    model is for the bulk reviewers only and ``CLAUDE_DEFAULT`` is left alone.
+    Like the model variables, ``ARGUS_SPECIALIST_PLATFORM`` is read from
+    ``os.environ`` at import time (the CLI loads ``.env`` into the environment
+    first); a platform that exists only on a ``Settings`` object is not seen here.
 
     ``ARGUS_FRONTIER_MODEL`` (``--frontier-model``) overrides both
     ``CLAUDE_FRONTIER`` (planner, coverage) and ``CLAUDE_OPUS``

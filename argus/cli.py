@@ -229,9 +229,12 @@ def _check_settings(settings: "Settings") -> None:
             missing.append("ARGUS_ROUTER_API_KEY")
         if not settings.ARGUS_ROUTER_BASE_URL:
             missing.append("ARGUS_ROUTER_BASE_URL")
-        elif not settings.ARGUS_ROUTER_BASE_URL.startswith(("https://", "http://")):
-            logger.error("ARGUS_ROUTER_BASE_URL must be an http(s) URL")
-            sys.exit(1)
+        else:
+            from argus.openai_runner import router_base_url_error
+
+            url_error = router_base_url_error(settings.ARGUS_ROUTER_BASE_URL)
+            if url_error is not None:
+                missing.append(f"ARGUS_ROUTER_BASE_URL (invalid: {url_error})")
 
     if missing:
         logger.error(
@@ -278,14 +281,18 @@ def _apply_model_override_flag(env_var: str, value: object) -> None:
     all -- leave the ambient env var (if any) untouched, since
     ``argus.llm.models`` will read it directly regardless of whether this
     function re-sets it. An explicit empty string clears an already-set env
-    var (see ``_MODEL_OVERRIDE_UNSET``'s comment for why this needs its own
+    var by setting it to empty (see ``_MODEL_OVERRIDE_UNSET``'s comment for why this needs its own
     sentinel rather than a plain falsy check). Any other explicit value sets
     the env var.
     """
     if value is _MODEL_OVERRIDE_UNSET:
         return
     if value == "":
-        os.environ.pop(env_var, None)
+        # Set to empty rather than pop: ``Settings`` also reads ``.env`` itself, and
+        # a popped var would let that file resurrect the value, whereas an empty
+        # process-environment value takes precedence over ``.env`` and is falsy
+        # everywhere the var is read.
+        os.environ[env_var] = ""
         return
     if not isinstance(value, str):
         # Not just a defensive check: `assert` is stripped under -O/
@@ -432,6 +439,9 @@ def _add_review_args(parser: argparse.ArgumentParser) -> None:
             "reviewers, the writer, and the lite-review path (forcing "
             "bulk reviewers to claude-sdk with the specified model; default "
             "without this flag routes bulk reviewers to gemini-mini). "
+            "With --specialist-platform set to a non-Claude platform, the model "
+            "is used by the bulk reviewers only and the writer and lite-review "
+            "path keep their defaults. "
             "Same effect as setting ARGUS_SPECIALIST_MODEL. "
             "Pass an empty string to clear an already-set "
             "ARGUS_SPECIALIST_MODEL for this run."

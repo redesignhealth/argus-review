@@ -82,7 +82,6 @@ Valid `caching` values are `"auto"` (the default), `"on"`, and `"off"`. However,
 - **`gemini`**: The Gemini runner actively consumes and respects `caching`. `"on"` creates an explicit context cache holding the system prompt, tools and tool config (with graceful degradation if they fall below Gemini's minimum cache size). `"auto"` (the default) and `"off"` create no cache and send each request inline, so caching is left to Gemini's automatic prefix caching, which repeats across the turns of a reviewer's growing conversation. Prefer `"auto"` for the long, multi-turn bulk reviewers: an explicit cache covers only the small static prefix, and the conversation is sent uncached on top of it.
 - **`claude-sdk`**: Does not use explicit caching. If `caching` is explicitly set to anything other than `"auto"` (e.g. `"on"` or `"off"`), the runner logs a warning and ignores the setting.
 - **`openai-responses`**: Does not inspect `entry.caching`. OpenAI's Responses API handles prompt caching automatically on the server side (for prefixes >= 1024 tokens) without manual cache control.
-
 - **`openai-router`**: Same runner as `openai-responses`, so the same caching behavior (server-side, automatic, whatever the router provides).
 
 ### Platform credentials
@@ -114,6 +113,9 @@ and `ARGUS_SESSION_TIMEOUT`), pointed at the router:
   `openai-responses` platform keep using the direct OpenAI settings. If either
   router setting is missing, Argus exits at start-up, in the same place it checks
   `GOOGLE_API_KEY`.
+- `ARGUS_ROUTER_BASE_URL` must use `https://`, because the key is sent as a Bearer
+  token. `http://` is accepted only for `localhost`, `127.0.0.1` and `::1` (local
+  test servers). The check runs at start-up and again when the client is built.
 - **`ARGUS_ROUTER_API_KEY` is sent as a Bearer token to whatever
   `ARGUS_ROUTER_BASE_URL` names. Point it only at a host you trust.**
 - The `model` is an opaque router model id. It is not looked up in the alias map
@@ -121,14 +123,21 @@ and `ARGUS_SESSION_TIMEOUT`), pointed at the router:
   shape is validated: 1-128 characters, starting with a letter or digit, then
   letters, digits and `. _ : / @ + -`.
 - Cost is the sum of the `usage.cost` value the router reports on each response.
-  If a response carries none it counts as 0.0 (unknown). Argus never looks up a
+  If a response carries no usable cost (missing, not a number, negative, NaN or
+  infinite; a numeric string is accepted) it counts as 0.0 (unknown) and Argus
+  logs one warning per session. Argus never looks up a
   price for a router model id, because the router bills by its own rates.
 - Router sessions are stateless: every turn sends `store=false` and the whole
-  conversation (the user input, every earlier output item including `reasoning`
-  items, then the new tool outputs) with no `previous_response_id`. The turn cap
-  and `ARGUS_SESSION_TIMEOUT` still apply; the price of statelessness is that the
-  input grows each turn. The models that actually served the calls (an
-  auto-routing id may resolve to another model) are logged once per session.
+  conversation (the user input, every earlier output item, then the new tool
+  outputs) with no `previous_response_id`. `reasoning` items that carry no
+  encrypted content are left out of the replay, since a stateless router cannot
+  resolve them. The turn cap and `ARGUS_SESSION_TIMEOUT` still apply. The models
+  that actually served the calls (an auto-routing id may resolve to another model) are logged once per session.
+- Known limitation: because the full history is resent every turn, request size
+  grows with every tool output and a long session can approach the router's
+  context limit. Argus does not truncate or compact the history; it logs a
+  warning once the replayed input passes about 400,000 characters so runaway
+  sessions are visible.
 
 Select it from the command line or environment when bench overrides are
 disabled (`ARGUS_NO_BENCH_OVERRIDES=1`), where a bench file cannot be used:
@@ -136,7 +145,8 @@ disabled (`ARGUS_NO_BENCH_OVERRIDES=1`), where a bench file cannot be used:
 ```bash
 export ARGUS_ROUTER_API_KEY=...
 export ARGUS_ROUTER_BASE_URL=https://router.example.com/v1
-argus review owner/repo --pr 123 --no-prompt-overrides \
+export ARGUS_NO_BENCH_OVERRIDES=1
+argus review owner/repo --pr 123 \
   --specialist-platform openai-router --specialist-model some-router-model
 ```
 

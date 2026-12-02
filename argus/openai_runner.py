@@ -54,8 +54,9 @@ Router platform: the same loop serves the ``openai-router`` bench platform
 client points and what it sends: ``ARGUS_ROUTER_BASE_URL`` /
 ``ARGUS_ROUTER_API_KEY`` (never ``OPENAI_BASE_URL`` / ``OPENAI_API_KEY``, see
 ``_client_credentials``), the model id passed through verbatim, and cost
-taken from the router's own ``usage.cost`` (0.0 when absent) rather than a price
-table. A router does not replay a prior response server-side, so router sessions
+taken from the router's own ``usage.cost`` (counted as 0.0, with one warning per
+session, when it is missing or not a finite non-negative number) rather than a
+price table. A router does not replay a prior response server-side, so router sessions
 are stateless: every turn sends ``store=False`` and the whole conversation
 (user input, every earlier output item, then the new tool outputs) with no
 ``previous_response_id``; ``openai-responses`` keeps stateful chaining. The
@@ -108,9 +109,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from langsmith import traceable
@@ -135,6 +139,15 @@ from argus.runners import (
 logger = logging.getLogger(__name__)
 
 _MAX_TURNS_OPENAI = 30
+
+# Stateless (router) sessions resend the whole conversation every turn, so the
+# request grows with every tool output. Past this many characters of replayed
+# input (roughly 100k tokens) a warning makes a runaway session visible.
+_REPLAY_WARN_CHARS = 400_000
+
+# Hosts for which a plain ``http://`` router URL is acceptable (local test servers).
+_LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_MAX_LOGGED_MODEL_CHARS = 120
 
 _DEFAULT_READ_LIMIT = 2000  # mirrors argus.review_tools._DEFAULT_READ_LIMIT
 
@@ -408,11 +421,68 @@ def _build_client(
 
 
 def _replayable_item(item: Any) -> Any:
-    """Convert a response output item to a plain dict for replay as ``input``."""
+    """Convert a response output item to a plain dict for replay as ``input``.
+
+    Returns ``None`` for a ``reasoning`` item without ``encrypted_content``: the
+    router path is stateless (``store=False``), so such an item is only an opaque
+    ``rs_...`` id that nothing server-side can resolve, and it carries nothing the
+    model could reuse. Replaying only items with encrypted content would need the
+    ``reasoning.encrypted_content`` include, which is not requested.
+    """
     dump = getattr(item, "model_dump", None)
-    if callable(dump):
-        return dump(mode="json", exclude_none=True)
-    return item
+    dumped = dump(mode="json", exclude_none=True) if callable(dump) else item
+    if isinstance(dumped, dict) and dumped.get("type") == "reasoning":
+        if not dumped.get("encrypted_content"):
+            return None
+    return dumped
+
+
+def _parse_router_cost(value: Any) -> float | None:
+    """Return a router-reported cost as a finite, non-negative float, else ``None``.
+
+    Accepts numbers and numeric strings. Booleans, NaN, infinities and negative
+    values are rejected so they can never reach the ``ge=0`` cost validation.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            return None
+    if not isinstance(value, (int, float)):
+        return None
+    cost = float(value)
+    if not math.isfinite(cost) or cost < 0:
+        return None
+    return cost
+
+
+def _sanitize_for_log(value: str, limit: int = _MAX_LOGGED_MODEL_CHARS) -> str:
+    """Drop control and other non-printable characters (incl. newlines) and cap length."""
+    cleaned = "".join(ch for ch in value if unicodedata.category(ch)[0] != "C")
+    cleaned = cleaned.replace("\u2028", "").replace("\u2029", "")
+    return cleaned[:limit]
+
+
+def router_base_url_error(url: str) -> str | None:
+    """Return why ``url`` is not an acceptable router base URL, or ``None`` if it is.
+
+    ``https://`` is required because the router key is sent as a Bearer token;
+    ``http://`` is allowed only for localhost, 127.0.0.1 and ::1.
+    """
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname
+    except ValueError:
+        return "is not a valid URL"
+    if parts.scheme == "https" and host:
+        return None
+    if parts.scheme == "http" and host in _LOCAL_HTTP_HOSTS:
+        return None
+    if parts.scheme == "http" and host:
+        return "must use https:// (http:// is allowed only for localhost, 127.0.0.1 or ::1)"
+    return "must be an https:// URL"
 
 
 def _client_credentials(entry: BenchEntry, settings: Any) -> tuple[str | None, str | None]:
@@ -433,6 +503,9 @@ def _client_credentials(entry: BenchEntry, settings: Any) -> tuple[str | None, s
             raise OpenAIError("ARGUS_ROUTER_API_KEY is required for the openai-router platform")
         if not isinstance(router_url, str) or not router_url:
             raise OpenAIError("ARGUS_ROUTER_BASE_URL is required for the openai-router platform")
+        url_error = router_base_url_error(router_url)
+        if url_error is not None:
+            raise OpenAIError(f"ARGUS_ROUTER_BASE_URL {url_error}")
         return router_key, router_url
     api_key = getattr(settings, "OPENAI_API_KEY", None)
     base_url = getattr(settings, "OPENAI_BASE_URL", None)
@@ -485,6 +558,8 @@ async def _run_turns(
     usage_cached_total = 0
     router_cost_total = 0.0
     served_models: list[str] = []
+    cost_warned = False
+    replay_warned = False
     stateless = entry.platform == ROUTER_PLATFORM
     # Stateless (router) sessions replay the whole conversation every turn.
     history: list[Any] = [{"role": "user", "content": user_message}]
@@ -505,7 +580,7 @@ async def _run_turns(
         # Router model ids are opaque and account-specific, and a router bills
         # by its own rates, so a price-table hit for a same-named public model
         # would be a guess. Use the cost the router itself reports in
-        # ``usage.cost`` (0.0 when it reports none); never consult the price table.
+        # ``usage.cost`` (0.0 when it reports none, with a warning); never consult the price table.
         cost_usd = (
             router_cost_total
             if entry.platform == ROUTER_PLATFORM
@@ -593,12 +668,24 @@ async def _run_turns(
                         details = getattr(usage, "input_tokens_details", None)
                         if details is not None:
                             usage_cached_total += getattr(details, "cached_tokens", 0) or 0
-                        turn_cost = getattr(usage, "cost", None)
-                        if isinstance(turn_cost, (int, float)) and not isinstance(turn_cost, bool):
-                            router_cost_total += float(turn_cost)
+                    if stateless:
+                        turn_cost = _parse_router_cost(getattr(usage, "cost", None))
+                        if turn_cost is not None:
+                            router_cost_total += turn_cost
+                        elif not cost_warned:
+                            cost_warned = True
+                            logger.warning(
+                                "Router session [%s] got a missing or invalid usage.cost on "
+                                "turn %d; unknown costs count as 0.0, so the session cost "
+                                "may be understated",
+                                label or "unlabeled",
+                                _turn,
+                            )
                     served = getattr(response, "model", None)
-                    if stateless and isinstance(served, str) and served not in served_models:
-                        served_models.append(served)
+                    if stateless and isinstance(served, str):
+                        served = _sanitize_for_log(served)
+                        if served and served not in served_models:
+                            served_models.append(served)
 
                     output_items = getattr(response, "output", None) or []
 
@@ -650,10 +737,12 @@ async def _run_turns(
                         break
 
                     if stateless:
-                        # Replay this turn's output items (reasoning, message and
-                        # function_call alike) in order; the matching
-                        # function_call_output items are appended below.
-                        history.extend(_replayable_item(item) for item in output_items)
+                        # Replay this turn's output items (message and function_call,
+                        # plus any reasoning item that carries encrypted content) in
+                        # order; the matching function_call_output items are appended
+                        # below.
+                        replayed = [_replayable_item(item) for item in output_items]
+                        history.extend(item for item in replayed if item is not None)
                     tool_outputs = []
                     finished = False
                     for call in function_calls:
@@ -710,6 +799,19 @@ async def _run_turns(
 
                     if stateless:
                         history.extend(tool_outputs)
+                        if not replay_warned:
+                            replay_chars = len(json.dumps(history, default=str))
+                            if replay_chars > _REPLAY_WARN_CHARS:
+                                replay_warned = True
+                                logger.warning(
+                                    "Router session [%s] now replays %d characters of input "
+                                    "every turn (threshold %d); the stateless history keeps "
+                                    "growing, so a long session may hit the router's context "
+                                    "limit or become expensive",
+                                    label or "unlabeled",
+                                    replay_chars,
+                                    _REPLAY_WARN_CHARS,
+                                )
                     previous_response_id = getattr(response, "id", None)
                 else:
                     # `for...else`: only reached if every iteration executed a

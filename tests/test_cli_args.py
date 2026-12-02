@@ -251,7 +251,24 @@ class TestApplyModelOverrideFlag:
 
         monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "claude-sonnet-5")
         _apply_model_override_flag("ARGUS_SPECIALIST_MODEL", "")
-        assert "ARGUS_SPECIALIST_MODEL" not in os.environ
+        assert os.environ["ARGUS_SPECIALIST_MODEL"] == ""
+
+    def test_clear_also_overrides_value_settings_would_read_from_dotenv(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``Settings`` reads ``.env`` itself, so popping the var is not enough: the
+        effective Settings value must be empty after an explicit clear."""
+        from argus.cli import _apply_model_override_flag
+        from argus.config import Settings
+
+        (tmp_path / ".env").write_text("ARGUS_SPECIALIST_PLATFORM=openai-router\n")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ARGUS_NO_DOTENV", raising=False)
+        monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "placeholder")  # restores on teardown
+        monkeypatch.delenv("ARGUS_SPECIALIST_PLATFORM")
+        assert Settings().ARGUS_SPECIALIST_PLATFORM == "openai-router"  # .env is read
+        _apply_model_override_flag("ARGUS_SPECIALIST_PLATFORM", "")
+        assert not Settings().ARGUS_SPECIALIST_PLATFORM
 
     def test_non_string_value_raises_type_error(self) -> None:
         """Must be a real raise, not a bare assert -- assert is stripped
@@ -303,7 +320,7 @@ class TestApplyModelOverrideFlag:
         # resurrected the var right back after the "clear".
         _apply_model_override_flag("ARGUS_SPECIALIST_MODEL", "")
 
-        assert "ARGUS_SPECIALIST_MODEL" not in os.environ
+        assert os.environ["ARGUS_SPECIALIST_MODEL"] == ""
 
     def test_apply_model_override_flag_calls_come_after_load_settings_in_source(self) -> None:
         """Cheap source-order tripwire, in addition to the behavioral

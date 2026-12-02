@@ -7,6 +7,7 @@ No network and no real keys: the OpenAI client is mocked exactly as in
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import subprocess
 import sys
@@ -144,6 +145,7 @@ def _claude_default(env: dict[str, str]) -> str:
         capture_output=True,
         text=True,
         check=True,
+        timeout=60,
     )
     return out.stdout.strip()
 
@@ -403,8 +405,9 @@ async def test_router_replays_whole_conversation_statelessly(tmp_path: Any) -> N
     assert first_input[0] == {"role": "user", "content": "review it"}
     second_input = calls[1]["input"]
     types = [i.get("type") or i.get("role") for i in second_input]
-    assert types == ["user", "reasoning", "function_call", "function_call_output"]
-    assert second_input[2]["call_id"] == second_input[3]["call_id"]
+    # The bare reasoning item (no encrypted content) is not replayed.
+    assert types == ["user", "function_call", "function_call_output"]
+    assert second_input[1]["call_id"] == second_input[2]["call_id"]
 
 
 @pytest.mark.asyncio
@@ -427,20 +430,52 @@ async def test_router_cost_summed_from_usage_cost(tmp_path: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_router_cost_falls_back_to_zero_when_absent(tmp_path: Any) -> None:
+async def test_router_cost_falls_back_to_zero_when_absent(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
     r1, r2 = _two_turns()
     _resp_with_cost(r1)
     _resp_with_cost(r2, "n/a")
-    result, _ = await _run(_entry(), [r1, r2], tmp_path)
+    with caplog.at_level(logging.WARNING, logger="argus.openai_runner"):
+        result, _ = await _run(_entry(), [r1, r2], tmp_path)
     assert result.cost_usd == 0.0
+    # Both turns lack a usable cost, but the session warns only once.
+    assert sum("usage.cost" in m for m in caplog.messages) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad", [float("nan"), float("inf"), float("-inf"), -0.5, "nan", "-1", True]
+)
+async def test_router_cost_rejects_invalid_values(
+    bad: Any, tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    r1, r2 = _two_turns()
+    _resp_with_cost(r1, 0.25)
+    _resp_with_cost(r2, bad)
+    with caplog.at_level(logging.WARNING, logger="argus.openai_runner"):
+        result, _ = await _run(_entry(), [r1, r2], tmp_path)
+    assert result.cost_usd == pytest.approx(0.25)
+    assert any("usage.cost" in m for m in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_router_cost_accepts_numeric_string(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    r1, r2 = _two_turns()
+    _resp_with_cost(r1, "0.25")
+    _resp_with_cost(r2, " 0.5 ")
+    with caplog.at_level(logging.WARNING, logger="argus.openai_runner"):
+        result, _ = await _run(_entry(), [r1, r2], tmp_path)
+    assert result.cost_usd == pytest.approx(0.75)
+    assert not any("usage.cost" in m for m in caplog.messages)
 
 
 @pytest.mark.asyncio
 async def test_router_logs_distinct_served_models(
     tmp_path: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    import logging
-
     r1, r2 = _two_turns()
     _resp_with_cost(r1, model="vendor/served-a")
     _resp_with_cost(r2, model="vendor/served-b")
@@ -448,3 +483,165 @@ async def test_router_logs_distinct_served_models(
         await _run(_entry(), [r1, r2], tmp_path)
     line = next(m for m in caplog.messages if "served by" in m)
     assert "vendor/served-a, vendor/served-b" in line and ROUTER_MODEL in line
+
+
+@pytest.mark.asyncio
+async def test_router_served_model_is_sanitised_before_logging(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    r1, r2 = _two_turns()
+    _resp_with_cost(r1, model="vendor/a\nFAKE LOG LINE\x1b[31m" + "x" * 500)
+    _resp_with_cost(r2, model="vendor/a")
+    with caplog.at_level(logging.INFO, logger="argus.openai_runner"):
+        await _run(_entry(), [r1, r2], tmp_path)
+    line = next(m for m in caplog.messages if "served by" in m)
+    assert "\n" not in line and "\x1b" not in line
+    served = line.split("served by: ", 1)[1]
+    assert all(len(part) <= 120 for part in served.split(", "))
+
+
+@pytest.mark.asyncio
+async def test_router_keeps_reasoning_items_with_encrypted_content(tmp_path: Any) -> None:
+    from openai.types.responses import ResponseReasoningItem
+
+    r1, r2 = _two_turns()
+    r1.output[0] = ResponseReasoningItem(
+        id="rs_enc", type="reasoning", summary=[], encrypted_content="opaque"
+    )
+    _, client = await _run(_entry(), [r1, r2], tmp_path)
+    second_input = client.responses.create.call_args_list[1].kwargs["input"]
+    assert [i.get("type") or i.get("role") for i in second_input] == [
+        "user",
+        "reasoning",
+        "function_call",
+        "function_call_output",
+    ]
+    assert "include" not in client.responses.create.call_args_list[1].kwargs
+
+
+@pytest.mark.asyncio
+async def test_router_replays_every_call_and_output_of_a_multi_call_turn(tmp_path: Any) -> None:
+    first = _make_response(
+        calls=[("glob_files", {"pattern": "*.py"}), ("glob_files", {"pattern": "*.md"})],
+        resp_id="resp_1",
+    )
+    second = _make_response(calls=[("finish_review", {"files_explored": []})], resp_id="resp_2")
+    _, client = await _run(_entry(), [first, second], tmp_path)
+    second_input = client.responses.create.call_args_list[1].kwargs["input"]
+    assert [i.get("type") or i.get("role") for i in second_input] == [
+        "user",
+        "function_call",
+        "function_call",
+        "function_call_output",
+        "function_call_output",
+    ]
+    assert [i["call_id"] for i in second_input[1:3]] == [i["call_id"] for i in second_input[3:]]
+    assert {i["call_id"] for i in second_input[1:3]} == {"call_1", "call_2"}
+
+
+@pytest.mark.asyncio
+async def test_router_finish_review_ends_session_without_another_request(tmp_path: Any) -> None:
+    first = _make_response(
+        calls=[
+            ("glob_files", {"pattern": "*.py"}),
+            ("finish_review", {"files_explored": ["a.py"]}),
+        ],
+        resp_id="resp_1",
+    )
+    unused = _make_response(calls=[("glob_files", {"pattern": "*"})], resp_id="resp_2")
+    result, client = await _run(_entry(), [first, unused], tmp_path)
+    assert client.responses.create.call_count == 1
+    assert result.failure_reason is None
+    assert "finish_review" in result.tool_names
+
+
+@pytest.mark.asyncio
+async def test_router_budget_nudge_follows_tool_outputs_in_history(tmp_path: Any) -> None:
+    from argus.openai_runner import _MAX_TURNS_OPENAI
+    from argus.runners import _NUDGE_TURNS_BEFORE_BUDGET, _TURN_BUDGET_NUDGE
+
+    responses = [
+        _make_response(calls=[("glob_files", {"pattern": "*.py"})], resp_id=f"r_{i}")
+        for i in range(_MAX_TURNS_OPENAI)
+    ]
+    _, client = await _run(_entry(), responses, tmp_path)
+    inputs = [c.kwargs["input"] for c in client.responses.create.call_args_list]
+    nudge = {"role": "user", "content": _TURN_BUDGET_NUDGE}
+    threshold = _MAX_TURNS_OPENAI - _NUDGE_TURNS_BEFORE_BUDGET
+    assert nudge not in inputs[threshold - 1]
+    first_with_nudge = inputs[threshold]
+    assert first_with_nudge.count(nudge) == 1
+    pos = first_with_nudge.index(nudge)
+    # The nudge sits right after the previous turn's function_call_output.
+    assert first_with_nudge[pos - 1]["type"] == "function_call_output"
+    # The history is cumulative, so later turns keep it in the same place.
+    assert inputs[threshold + 1][pos] == nudge
+
+
+@pytest.mark.asyncio
+async def test_router_warns_once_when_replayed_input_gets_large(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    responses = [
+        _make_response(calls=[("glob_files", {"pattern": "*.py"})], resp_id=f"r_{i}")
+        for i in range(3)
+    ]
+    responses.append(_make_response(calls=[("finish_review", {"files_explored": []})]))
+    with (
+        patch("argus.openai_runner._REPLAY_WARN_CHARS", 50),
+        caplog.at_level(logging.WARNING, logger="argus.openai_runner"),
+    ):
+        await _run(_entry(), responses, tmp_path)
+    assert sum("characters of input" in m for m in caplog.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_router_does_not_warn_about_replay_size_for_small_sessions(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="argus.openai_runner"):
+        await _run(_entry(), _two_turns(), tmp_path)
+    assert not any("characters of input" in m for m in caplog.messages)
+
+
+# --- router base URL scheme --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://router.example/v1",
+        "http://localhost:8080/v1",
+        "http://127.0.0.1:9000",
+        "http://[::1]:9000/v1",
+    ],
+)
+def test_router_base_url_accepted(url: str) -> None:
+    key, base = _client_credentials(_entry(), _settings(ARGUS_ROUTER_BASE_URL=url))
+    assert (key, base) == ("router-key", url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://router.example/v1", "router.example", "ftp://router.example", "https://", "http://"],
+)
+def test_router_base_url_rejected_in_client_credentials(url: str) -> None:
+    with pytest.raises(OpenAIError, match="ARGUS_ROUTER_BASE_URL"):
+        _client_credentials(_entry(), _settings(ARGUS_ROUTER_BASE_URL=url))
+
+
+def test_check_settings_rejects_cleartext_remote_url_and_reports_everything(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with pytest.raises(SystemExit):
+        _check_settings(
+            _cli_settings(
+                ARGUS_ROUTER_BASE_URL="http://router.example/v1", ARGUS_ROUTER_API_KEY=None
+            )
+        )
+    assert "ARGUS_ROUTER_API_KEY" in caplog.text
+    assert "ARGUS_ROUTER_BASE_URL" in caplog.text and "https://" in caplog.text
+
+
+def test_check_settings_allows_localhost_http() -> None:
+    _check_settings(_cli_settings(ARGUS_ROUTER_BASE_URL="http://localhost:8080/v1"))
