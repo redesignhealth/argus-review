@@ -3685,6 +3685,30 @@ def _looks_like_missing_schema_object(exc: Exception) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _bulk_reviewer_model_label() -> str:
+    """Stored ``subagent_model``: the model the bulk reviewers actually ran on.
+
+    Resolved from the same bench entry every bulk reviewer uses. Claude, Gemini
+    and OpenAI aliases are stored as their concrete model id (the family prefix
+    already identifies the provider); a router model id is opaque, so it is
+    stored as ``openai-router:<id>``. Falls back to ``CLAUDE_DEFAULT`` (the old
+    constant) if the bench cannot be resolved, since this is a record, not a gate.
+    """
+    from argus import bench
+    from argus.llm.models import resolve as resolve_model_alias
+
+    try:
+        entry = bench.resolve("system-generalist", settings=get_settings())
+        if entry.platform == bench.ROUTER_PLATFORM:
+            return f"{entry.platform}:{entry.model}"
+        return resolve_model_alias(entry.model)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "Could not resolve the bulk reviewer model for the review record", exc_info=True
+        )
+        return CLAUDE_DEFAULT
+
+
 async def run_review(
     request: ReviewRequest,
     flow_run_id: str | None = None,
@@ -4011,7 +4035,7 @@ async def run_review(
         duration_seconds=elapsed,
         reviewer_version=reviewer_version,
         orchestrator_model=None if is_lite else _PLANNER_MODEL.removeprefix("anthropic:"),
-        subagent_model=CLAUDE_DEFAULT,
+        subagent_model=CLAUDE_DEFAULT if is_lite else _bulk_reviewer_model_label(),
         sha=reviewed_sha,
         base_ref=(supplied.base_sha if supplied else None) or request.base_ref,
         current_stage="completed",
