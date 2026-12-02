@@ -710,3 +710,80 @@ async def test_router_requested_model_is_sanitised_in_served_log(
         await _run(_entry("bad\nFAKE LOG"), [r1, r2], tmp_path)
     line = next(m for m in caplog.messages if "served by" in m)
     assert "\n" not in line and "badFAKE LOG" in line
+
+
+def test_check_settings_treats_whitespace_only_url_as_missing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with pytest.raises(SystemExit):
+        _check_settings(_cli_settings(ARGUS_ROUTER_BASE_URL="   "))
+    assert "Missing required secrets: ARGUS_ROUTER_BASE_URL." in caplog.text
+    assert "Invalid settings" not in caplog.text
+
+
+def test_check_settings_reports_missing_key_and_invalid_url_together(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with pytest.raises(SystemExit):
+        _check_settings(
+            _cli_settings(ARGUS_ROUTER_API_KEY=None, ARGUS_ROUTER_BASE_URL="ftp://router.example")
+        )
+    assert "Invalid settings: ARGUS_ROUTER_BASE_URL must be an https:// URL" in caplog.text
+    assert "Missing required secrets: ARGUS_ROUTER_API_KEY." in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_router_replay_warning_counts_kept_items_and_fires_once(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    from openai.types.responses import ResponseReasoningItem
+
+    # A tiny user message, so only kept items and tool outputs can cross the threshold.
+    responses = []
+    for i in range(3):
+        r = _make_response(
+            calls=[("glob_files", {"pattern": "*.nomatch" + "x" * 400})], resp_id=f"r_{i}"
+        )
+        r.output.insert(
+            0,
+            ResponseReasoningItem(
+                id=f"rs_{i}", type="reasoning", summary=[], encrypted_content="e" * 300
+            ),
+        )
+        responses.append(r)
+    responses.append(_make_response(calls=[("finish_review", {"files_explored": []})]))
+    client = _make_fake_client(responses)
+    with (
+        patch("argus.openai_runner._build_client", return_value=client),
+        patch("argus.openai_runner._REPLAY_WARN_CHARS", 1000),
+        caplog.at_level(logging.WARNING, logger="argus.openai_runner"),
+    ):
+        await run_session_openai(
+            entry=_entry(),
+            system_prompt="s",
+            user_message="x",
+            settings=_settings(),
+            repo_root=str(tmp_path),
+        )
+    assert sum("characters of input" in m for m in caplog.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_router_session_started_line_sanitises_model(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    resp = _make_response(calls=[], text="ok", usage=_make_usage(1, 1))
+    client = _make_fake_client([resp])
+    with (
+        patch("argus.openai_runner._build_client", return_value=client),
+        caplog.at_level(logging.INFO, logger="argus.openai_runner"),
+    ):
+        await run_session_openai(
+            entry=_entry("bad\nFAKE LOG"),
+            system_prompt="s",
+            user_message="u",
+            settings=_settings(),
+            repo_root=str(tmp_path),
+        )
+    line = next(m for m in caplog.messages if "session started" in m)
+    assert "\n" not in line and "badFAKE LOG" in line

@@ -557,7 +557,7 @@ async def _run_turns(
     logger.info(
         "OpenAI session started: %s model=%s timeout=%ss",
         label,
-        model,
+        _sanitize_for_log(model),
         timeout_s,
     )
 

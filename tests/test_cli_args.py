@@ -305,8 +305,9 @@ class TestApplyModelOverrideFlag:
         # that is CURRENTLY ABSENT -- it never overwrites one already present,
         # so starting from "already set" wouldn't exercise the resurrection
         # path at all. Absent is also the realistic starting state right
-        # after a clear has removed it (the scenario this
-        # ordering fix protects).
+        # a var that was never set in the process (the scenario this ordering
+        # fix protects). The present-but-empty state a clear leaves behind is
+        # covered by test_cleared_empty_value_is_not_resurrected_by_dotenv below.
         monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "placeholder")  # restores on teardown
         monkeypatch.delenv("ARGUS_SPECIALIST_MODEL")
 
@@ -323,6 +324,21 @@ class TestApplyModelOverrideFlag:
         # resurrected the var right back after the "clear".
         _apply_model_override_flag("ARGUS_SPECIALIST_MODEL", "")
 
+        assert os.environ["ARGUS_SPECIALIST_MODEL"] == ""
+
+    def test_cleared_empty_value_is_not_resurrected_by_dotenv(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """After a clear the var is present but empty; a later ``.env`` load with
+        ``override=False`` must leave it empty."""
+        from argus.cli import _apply_model_override_flag
+        from argus.dotenv_utils import load_dotenv_early
+
+        (tmp_path / ".env").write_text("ARGUS_SPECIALIST_MODEL=claude-sonnet-5\n")
+        monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "claude-opus-5")
+        _apply_model_override_flag("ARGUS_SPECIALIST_MODEL", "")
+        assert os.environ["ARGUS_SPECIALIST_MODEL"] == ""
+        load_dotenv_early(start=tmp_path, env_filename=".env")
         assert os.environ["ARGUS_SPECIALIST_MODEL"] == ""
 
     def test_apply_model_override_flag_calls_come_after_load_settings_in_source(self) -> None:

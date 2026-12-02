@@ -115,7 +115,7 @@ and `ARGUS_SESSION_TIMEOUT`), pointed at the router:
   `GOOGLE_API_KEY`.
 - `ARGUS_ROUTER_BASE_URL` must use `https://`, because the key is sent as a Bearer
   token. `http://` is accepted only for `localhost`, `127.0.0.1` and `::1` (local
-  test servers). The check runs at start-up and again when the client is built.
+  test servers). URLs that embed credentials (`https://user:pw@host`) are rejected. The check runs at start-up and again when the client is built.
 - **`ARGUS_ROUTER_API_KEY` is sent as a Bearer token to whatever
   `ARGUS_ROUTER_BASE_URL` names. Point it only at a host you trust.**
 - The `model` is an opaque router model id. It is not looked up in the alias map
@@ -133,6 +133,8 @@ and `ARGUS_SESSION_TIMEOUT`), pointed at the router:
   encrypted content are left out of the replay, since a stateless router cannot
   resolve them. The turn cap and `ARGUS_SESSION_TIMEOUT` still apply. The models
   that actually served the calls (an auto-routing id may resolve to another model) are logged once per session.
+- The router client is wrapped for tracing like the other OpenAI clients, so
+  router sessions, including their prompts, are traced when tracing is enabled.
 - Known limitation: because the full history is resent every turn, request size
   grows with every tool output and a long session can approach the router's
   context limit. Argus does not truncate or compact the history; it logs a
