@@ -75,12 +75,15 @@ Valid `platform` values are exactly:
 - `"claude-sdk"`
 - `"gemini"`
 - `"openai-responses"`
+- `"openai-router"`
 
 Valid `caching` values are `"auto"` (the default), `"on"`, and `"off"`. However, how caching is handled depends on the platform runner:
 
 - **`gemini`**: The Gemini runner actively consumes and respects `caching`. `"on"` creates an explicit context cache holding the system prompt, tools and tool config (with graceful degradation if they fall below Gemini's minimum cache size). `"auto"` (the default) and `"off"` create no cache and send each request inline, so caching is left to Gemini's automatic prefix caching, which repeats across the turns of a reviewer's growing conversation. Prefer `"auto"` for the long, multi-turn bulk reviewers: an explicit cache covers only the small static prefix, and the conversation is sent uncached on top of it.
 - **`claude-sdk`**: Does not use explicit caching. If `caching` is explicitly set to anything other than `"auto"` (e.g. `"on"` or `"off"`), the runner logs a warning and ignores the setting.
 - **`openai-responses`**: Does not inspect `entry.caching`. OpenAI's Responses API handles prompt caching automatically on the server side (for prefixes >= 1024 tokens) without manual cache control.
+
+- **`openai-router`**: Same runner as `openai-responses`, so the same caching behavior (server-side, automatic, whatever the router provides).
 
 ### Platform credentials
 
@@ -93,10 +96,54 @@ Leaf reviewers additionally require credentials for their configured platform:
 | `claude-sdk` | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` | — |
 | `openai-responses` | `OPENAI_API_KEY` | `OPENAI_BASE_URL` |
 | `gemini` | `GOOGLE_API_KEY` | `GOOGLE_BASE_URL` |
+| `openai-router` | `ARGUS_ROUTER_API_KEY` and `ARGUS_ROUTER_BASE_URL` | — |
 
 The Gemini runner raises `ValueError("GOOGLE_API_KEY is required")` when its
 credential is missing. The base URL variables are useful when routing a
 provider through a compatible proxy or gateway.
+
+## Running bulk reviewers on a model router
+
+`openai-router` runs a leaf reviewer on an OpenAI-compatible model router that
+exposes the Responses API at its own base URL, with its own API key and its own
+model ids. Argus reuses its OpenAI Responses runner (the same tools, turn budget
+and `ARGUS_SESSION_TIMEOUT`), pointed at the router:
+
+- It uses `ARGUS_ROUTER_API_KEY` and `ARGUS_ROUTER_BASE_URL` only. It never reads
+  `OPENAI_API_KEY` or `OPENAI_BASE_URL`, so structured-output extraction and the
+  `openai-responses` platform keep using the direct OpenAI settings. If either
+  router setting is missing, Argus exits at start-up, in the same place it checks
+  `GOOGLE_API_KEY`.
+- **`ARGUS_ROUTER_API_KEY` is sent as a Bearer token to whatever
+  `ARGUS_ROUTER_BASE_URL` names. Point it only at a host you trust.**
+- The `model` is an opaque router model id. It is not looked up in the alias map
+  and is not checked against a model family (`gpt-`, `claude-`, ...). Only its
+  shape is validated: 1-128 characters, starting with a letter or digit, then
+  letters, digits and `. _ : / @ + -`.
+- Cost is reported as 0.0 (unknown). Argus does not look up a price for a router
+  model id, because the router bills by its own rates.
+
+Select it from the command line or environment when bench overrides are
+disabled (`ARGUS_NO_BENCH_OVERRIDES=1`), where a bench file cannot be used:
+
+```bash
+export ARGUS_ROUTER_API_KEY=...
+export ARGUS_ROUTER_BASE_URL=https://router.example.com/v1
+argus review owner/repo --pr 123 --no-prompt-overrides \
+  --specialist-platform openai-router --specialist-model some-router-model
+```
+
+`--specialist-platform` / `ARGUS_SPECIALIST_PLATFORM` is applied after every
+override layer and takes `claude-sdk`, `gemini`, `openai-responses` or
+`openai-router`. Without it, `--specialist-model` alone behaves as before (it
+forces `claude-sdk`). With it, `--specialist-model` names the model for the bulk
+reviewers only: the writer, planner, coverage check, cross-cutting reviewer,
+validators and lite-review path keep their direct-provider models. The stored
+`subagent_model` records the model the bulk reviewers ran on
+(`openai-router:<model id>` for a router).
+
+The router must support tool (function) calling and `previous_response_id`
+chaining, because each turn sends only the new tool outputs.
 
 Bench configuration is validated once when it is loaded, before review work
 starts. Unknown top-level or table keys, invalid platforms or caching values,

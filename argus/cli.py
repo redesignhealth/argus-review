@@ -190,7 +190,9 @@ def _check_settings(settings: "Settings") -> None:
     - OPENAI_API_KEY for plan-extraction path
 
     Additionally, if any leaf reviewer in the effective resolved bench config
-    requires the Gemini platform, GOOGLE_API_KEY is required.
+    requires the Gemini platform, GOOGLE_API_KEY is required; for the
+    ``openai-router`` platform, ARGUS_ROUTER_API_KEY and ARGUS_ROUTER_BASE_URL
+    are required (``OPENAI_*`` is never a substitute).
 
     Args:
         settings: Resolved settings object.
@@ -222,6 +224,14 @@ def _check_settings(settings: "Settings") -> None:
 
     if "gemini" in platforms_needed and not settings.GOOGLE_API_KEY:
         missing.append("GOOGLE_API_KEY")
+    if "openai-router" in platforms_needed:
+        if not settings.ARGUS_ROUTER_API_KEY:
+            missing.append("ARGUS_ROUTER_API_KEY")
+        if not settings.ARGUS_ROUTER_BASE_URL:
+            missing.append("ARGUS_ROUTER_BASE_URL")
+        elif not settings.ARGUS_ROUTER_BASE_URL.startswith(("https://", "http://")):
+            logger.error("ARGUS_ROUTER_BASE_URL must be an http(s) URL")
+            sys.exit(1)
 
     if missing:
         logger.error(
@@ -425,6 +435,21 @@ def _add_review_args(parser: argparse.ArgumentParser) -> None:
             "Same effect as setting ARGUS_SPECIALIST_MODEL. "
             "Pass an empty string to clear an already-set "
             "ARGUS_SPECIALIST_MODEL for this run."
+        ),
+    )
+    parser.add_argument(
+        "--specialist-platform",
+        dest="specialist_platform",
+        default=_MODEL_OVERRIDE_UNSET,
+        help=(
+            "Platform for the bulk reviewers (system generalists, specialists, "
+            "tests-and-docs): claude-sdk, gemini, openai-responses, or openai-router "
+            "(an OpenAI-compatible model router; needs ARGUS_ROUTER_API_KEY and "
+            "ARGUS_ROUTER_BASE_URL). Use with --specialist-model, which then names "
+            "the model for the bulk reviewers only (for openai-router, an opaque "
+            "router model id); every other role keeps its direct-provider model. "
+            "Works with ARGUS_NO_BENCH_OVERRIDES set. Same effect as setting "
+            "ARGUS_SPECIALIST_PLATFORM. Pass an empty string to clear it for this run."
         ),
     )
     parser.add_argument(
@@ -700,6 +725,7 @@ def _run_review(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     # function, is what makes them the actual final word on these two vars.
     _apply_model_override_flag("ARGUS_SPECIALIST_MODEL", args.specialist_model)
     _apply_model_override_flag("ARGUS_FRONTIER_MODEL", args.frontier_model)
+    _apply_model_override_flag("ARGUS_SPECIALIST_PLATFORM", args.specialist_platform)
 
     from argus.config import clear_cache as clear_config_cache, get_settings
 

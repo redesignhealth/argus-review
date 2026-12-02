@@ -49,6 +49,13 @@ built here as the same fenced ``json`` blob shape
 deliberately omitting the ``system_group`` key so that function's own
 ``group_name`` fallback still applies.
 
+Router platform: the same loop serves the ``openai-router`` bench platform
+(an OpenAI-compatible model router). The only differences are where the
+client points and what it sends: ``ARGUS_ROUTER_BASE_URL`` /
+``ARGUS_ROUTER_API_KEY`` (never ``OPENAI_BASE_URL`` / ``OPENAI_API_KEY``, see
+``_client_credentials``), the model id passed through verbatim, and cost
+reported as 0.0 (unknown) rather than looked up in a price table.
+
 Prompt caching: OpenAI's Responses API uses automatic, server-side prefix
 prompt caching (for prompts >= 1024 tokens) without requiring manual cache
 creation or lifecycle management. Tokens read from cache are reported in
@@ -106,7 +113,7 @@ from langsmith.wrappers import wrap_openai
 from openai import APITimeoutError, AsyncOpenAI, OpenAIError
 
 from argus import review_tools
-from argus.bench import BenchEntry
+from argus.bench import ROUTER_PLATFORM, BenchEntry
 from argus.llm.models import estimate_cost_usd
 from argus.llm.models import resolve as resolve_model_alias
 from argus.runners import (
@@ -395,6 +402,33 @@ def _build_client(
     return wrap_openai(AsyncOpenAI(**client_kwargs))
 
 
+def _client_credentials(entry: BenchEntry, settings: Any) -> tuple[str | None, str | None]:
+    """Return ``(api_key, base_url)`` for this entry's platform.
+
+    ``openai-responses`` uses ``OPENAI_API_KEY`` / ``OPENAI_BASE_URL``. The
+    router platform uses ONLY ``ARGUS_ROUTER_API_KEY`` / ``ARGUS_ROUTER_BASE_URL``
+    and raises ``OpenAIError`` when either is missing: ``AsyncOpenAI`` itself
+    falls back to the ``OPENAI_API_KEY`` / ``OPENAI_BASE_URL`` environment
+    variables for anything not passed explicitly, so a missing router setting
+    must never reach the SDK (it would silently send the direct-provider key
+    to the wrong host).
+    """
+    if entry.platform == ROUTER_PLATFORM:
+        router_key = getattr(settings, "ARGUS_ROUTER_API_KEY", None)
+        router_url = getattr(settings, "ARGUS_ROUTER_BASE_URL", None)
+        if not isinstance(router_key, str) or not router_key:
+            raise OpenAIError("ARGUS_ROUTER_API_KEY is required for the openai-router platform")
+        if not isinstance(router_url, str) or not router_url:
+            raise OpenAIError("ARGUS_ROUTER_BASE_URL is required for the openai-router platform")
+        return router_key, router_url
+    api_key = getattr(settings, "OPENAI_API_KEY", None)
+    base_url = getattr(settings, "OPENAI_BASE_URL", None)
+    return (
+        api_key if isinstance(api_key, str) else None,
+        base_url if isinstance(base_url, str) else None,
+    )
+
+
 async def _run_turns(
     *,
     entry: BenchEntry,
@@ -420,14 +454,9 @@ async def _run_turns(
     system_prompt = (
         system_prompt + "\n\n" + _TURN_BUDGET_SYSTEM_PROMPT_LINE.format(max_turns=_MAX_TURNS_OPENAI)
     )
-    api_key = getattr(settings, "OPENAI_API_KEY", None)
-    base_url = getattr(settings, "OPENAI_BASE_URL", None)
+    api_key, base_url = _client_credentials(entry, settings)
 
-    client = _build_client(
-        api_key=api_key if isinstance(api_key, str) else None,
-        base_url=base_url if isinstance(base_url, str) else None,
-        timeout=timeout_s,
-    )
+    client = _build_client(api_key=api_key, base_url=base_url, timeout=timeout_s)
     logger.info(
         "OpenAI session started: %s model=%s timeout=%ss",
         label,
@@ -455,11 +484,18 @@ async def _run_turns(
         unique_tool_names = sorted(set(tool_calls))
         input_tokens = max(usage_input_total - usage_cached_total, 0)
         output_tokens = usage_output_total
-        cost_usd = estimate_cost_usd(
-            model=model,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cached_input_tokens=usage_cached_total,
+        # Router model ids are opaque and account-specific, and a router bills
+        # by its own rates, so a price-table hit for a same-named public model
+        # would be a guess. Report cost as unknown (0.0), never invent a price.
+        cost_usd = (
+            0.0
+            if entry.platform == ROUTER_PLATFORM
+            else estimate_cost_usd(
+                model=model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_input_tokens=usage_cached_total,
+            )
         )
         result_text = _build_result_text(findings_sink, files_explored)
         tools_str = f" (tools: {', '.join(unique_tool_names)})" if tool_calls else ""
@@ -722,7 +758,8 @@ async def run_session_openai(
     nothing has actually happened yet.
     """
     effective_root = _resolve_repo_root(repo_root, "run_session_openai")
-    model = resolve_model_alias(entry.model)
+    # Router model ids are opaque: never run them through the alias map.
+    model = entry.model if entry.platform == ROUTER_PLATFORM else resolve_model_alias(entry.model)
     effective_timeout_s = (
         timeout_s
         if timeout_s is not None

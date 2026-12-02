@@ -1,0 +1,351 @@
+"""Tests for the ``openai-router`` bench platform (bulk reviewers on an OpenAI-compatible router).
+
+No network and no real keys: the OpenAI client is mocked exactly as in
+``test_openai_runner.py``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from openai import OpenAIError
+
+from argus import bench
+from argus.bench import BenchEntry
+from argus.cli import _MODEL_OVERRIDE_UNSET, _add_review_args, _check_settings
+from argus.config import Settings
+from argus.openai_runner import _client_credentials, run_session_openai
+from tests.test_openai_runner import _make_fake_client, _make_response, _make_usage
+
+ROUTER_MODEL = "some-router-model"
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> Any:
+    for var in (
+        "ARGUS_SPECIALIST_MODEL",
+        "ARGUS_SPECIALIST_PLATFORM",
+        "ARGUS_NO_BENCH_OVERRIDES",
+        "ARGUS_BENCH_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    bench.clear_cache()
+    yield
+    bench.clear_cache()
+
+
+def _settings(**overrides: Any) -> MagicMock:
+    s = MagicMock()
+    s.OPENAI_API_KEY = "direct-openai-key"
+    s.OPENAI_BASE_URL = "https://direct.example/v1"
+    s.ARGUS_ROUTER_API_KEY = "router-key"
+    s.ARGUS_ROUTER_BASE_URL = "https://router.example/v1"
+    s.ARGUS_SESSION_TIMEOUT = 300
+    for k, v in overrides.items():
+        setattr(s, k, v)
+    return s
+
+
+def _entry(model: str = ROUTER_MODEL) -> BenchEntry:
+    return BenchEntry(
+        role="system-generalist",
+        platform="openai-router",
+        model=model,
+        prompt_name="pr-review-subagent",
+    )
+
+
+# --- bench selection --------------------------------------------------------
+
+
+def test_platform_and_model_select_router_with_overrides_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ARGUS_NO_BENCH_OVERRIDES", "1")
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "openai-router")
+    monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", ROUTER_MODEL)
+    entry = bench.resolve("system-generalist")
+    assert (entry.platform, entry.model) == ("openai-router", ROUTER_MODEL)
+    assert bench.resolve("specialist-security").model == ROUTER_MODEL
+    assert bench.resolve("tests-and-docs").platform == "openai-router"
+    # Non-bulk roles are untouched.
+    assert bench.resolve("cross-cutting").platform == "claude-sdk"
+    assert bench.resolve("blocking-validator").platform == "claude-sdk"
+    assert bench.runner_for(entry) is bench.PLATFORM_RUNNERS["openai-router"]
+
+
+def test_platform_flag_beats_bench_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    f = tmp_path / "b.toml"
+    f.write_text('[bulk_reviewer]\nplatform = "gemini"\nmodel = "gemini-mini"\n')
+    monkeypatch.setenv("ARGUS_BENCH_FILE", str(f))
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "openai-router")
+    monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", ROUTER_MODEL)
+    assert bench.resolve("system-generalist").platform == "openai-router"
+
+
+def test_existing_behaviour_unchanged_without_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert bench.resolve("system-generalist").platform == "gemini"
+    monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "claude-sonnet-5-5")
+    bench.clear_cache()
+    e = bench.resolve("system-generalist")
+    assert (e.platform, e.model) == ("claude-sdk", "claude-default")
+
+
+def test_router_requires_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "openai-router")
+    with pytest.raises(ValueError, match="requires a router model id"):
+        bench.load_bench()
+
+
+@pytest.mark.parametrize("bad", ["-rf", "a b", "a\nb", "", "x" * 129, "--flag", "a;b", "é"])
+def test_router_model_shape_rejected(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "openai-router")
+    monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", bad)
+    with pytest.raises(ValueError):
+        bench.load_bench()
+
+
+@pytest.mark.parametrize("ok", ["some-router-model", "gpt-oss-120b", "org/model:v1.2", "auto"])
+def test_router_model_shape_accepted_and_not_alias_checked(
+    monkeypatch: pytest.MonkeyPatch, ok: str
+) -> None:
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "openai-router")
+    monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", ok)
+    assert bench.resolve("system-generalist").model == ok
+
+
+def test_unknown_platform_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "nope")
+    with pytest.raises(ValueError, match="platform must be one of"):
+        bench.load_bench()
+
+
+def test_explicit_gemini_platform_without_model_uses_default_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "gemini")
+    e = bench.resolve("system-generalist")
+    assert (e.platform, e.model) == ("gemini", "gemini-mini")
+
+
+# --- the writer / CLAUDE_DEFAULT must not follow the router model id --------
+
+
+def _claude_default(env: dict[str, str]) -> str:
+    out = subprocess.run(
+        [sys.executable, "-c", "import argus.llm.models as m; print(m.CLAUDE_DEFAULT)"],
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return out.stdout.strip()
+
+
+def test_router_model_does_not_repoint_claude_default() -> None:
+    base = _claude_default({"ARGUS_SPECIALIST_MODEL": "", "ARGUS_SPECIALIST_PLATFORM": ""})
+    with_router = _claude_default(
+        {"ARGUS_SPECIALIST_MODEL": ROUTER_MODEL, "ARGUS_SPECIALIST_PLATFORM": "openai-router"}
+    )
+    model_only = _claude_default(
+        {"ARGUS_SPECIALIST_MODEL": "claude-x", "ARGUS_SPECIALIST_PLATFORM": ""}
+    )
+    claude_platform = _claude_default(
+        {"ARGUS_SPECIALIST_MODEL": "claude-x", "ARGUS_SPECIALIST_PLATFORM": "claude-sdk"}
+    )
+    assert with_router == base
+    assert model_only == "claude-x" == claude_platform
+
+
+# --- credentials ------------------------------------------------------------
+
+
+def test_router_credentials_never_fall_back_to_openai() -> None:
+    assert _client_credentials(_entry(), _settings()) == (
+        "router-key",
+        "https://router.example/v1",
+    )
+    for missing in ("ARGUS_ROUTER_API_KEY", "ARGUS_ROUTER_BASE_URL"):
+        with pytest.raises(OpenAIError, match=missing):
+            _client_credentials(_entry(), _settings(**{missing: None}))
+
+
+def test_openai_responses_credentials_unchanged() -> None:
+    e = BenchEntry("system-generalist", "openai-responses", "gpt-mini", "pr-review-subagent")
+    assert _client_credentials(e, _settings()) == (
+        "direct-openai-key",
+        "https://direct.example/v1",
+    )
+
+
+def test_settings_reads_router_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN_RO", "x")
+    monkeypatch.setenv("OPENAI_API_KEY", "direct")
+    monkeypatch.setenv("ARGUS_ROUTER_API_KEY", "rk")
+    monkeypatch.setenv("ARGUS_ROUTER_BASE_URL", "https://r.example/v1")
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "openai-router")
+    s = Settings(_env_file=None)
+    assert (s.ARGUS_ROUTER_API_KEY, s.ARGUS_ROUTER_BASE_URL) == ("rk", "https://r.example/v1")
+    assert s.ARGUS_SPECIALIST_PLATFORM == "openai-router"
+    assert s.OPENAI_API_KEY == "direct"
+
+
+# --- runner -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_router_session_uses_router_client_raw_model_and_unknown_cost(
+    tmp_path: Any,
+) -> None:
+    resp = _make_response(calls=[], text="ok", usage=_make_usage(1000, 500))
+    client = _make_fake_client([resp])
+    with patch("argus.openai_runner._build_client", return_value=client) as build:
+        result = await run_session_openai(
+            entry=_entry(),
+            system_prompt="s",
+            user_message="u",
+            settings=_settings(ARGUS_SESSION_TIMEOUT=77),
+            repo_root=str(tmp_path),
+        )
+    build.assert_called_once_with(
+        api_key="router-key", base_url="https://router.example/v1", timeout=77
+    )
+    assert client.responses.create.call_args.kwargs["model"] == ROUTER_MODEL
+    assert result.model == ROUTER_MODEL
+    assert result.failure_reason is None
+    assert result.cost_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_router_session_does_not_price_lookup(tmp_path: Any) -> None:
+    client = _make_fake_client([_make_response(calls=[], text="ok", usage=_make_usage(10, 10))])
+    with (
+        patch("argus.openai_runner._build_client", return_value=client),
+        patch("argus.openai_runner.estimate_cost_usd") as price,
+    ):
+        await run_session_openai(
+            entry=_entry("gpt-oss-120b"),
+            system_prompt="s",
+            user_message="u",
+            settings=_settings(),
+            repo_root=str(tmp_path),
+        )
+    price.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_router_session_missing_settings_fails_without_building_client(
+    tmp_path: Any,
+) -> None:
+    with patch("argus.openai_runner._build_client", new=MagicMock()) as build:
+        result = await run_session_openai(
+            entry=_entry(),
+            system_prompt="s",
+            user_message="u",
+            settings=_settings(ARGUS_ROUTER_API_KEY=None),
+            repo_root=str(tmp_path),
+        )
+    build.assert_not_called()
+    assert result.failure_reason == "worker_crashed"
+
+
+@pytest.mark.asyncio
+async def test_router_session_timeout_honoured(tmp_path: Any) -> None:
+    import asyncio
+
+    async def slow(**_: Any) -> Any:
+        await asyncio.sleep(5)
+
+    client = MagicMock()
+    client.responses.create = AsyncMock(side_effect=slow)
+    client.close = AsyncMock()
+    with patch("argus.openai_runner._build_client", return_value=client):
+        result = await run_session_openai(
+            entry=_entry(),
+            system_prompt="s",
+            user_message="u",
+            settings=_settings(),
+            repo_root=str(tmp_path),
+            timeout_s=0.05,
+        )
+    assert result.failure_reason == "timeout"
+
+
+# --- CLI --------------------------------------------------------------------
+
+
+def test_cli_flag_default_is_unset_sentinel_and_parses() -> None:
+    p = argparse.ArgumentParser()
+    _add_review_args(p)
+    assert p.parse_args(["--repo", "o/r", "--pr", "1"]).specialist_platform is _MODEL_OVERRIDE_UNSET
+    ns = p.parse_args(
+        [
+            "--repo",
+            "o/r",
+            "--pr",
+            "1",
+            "--specialist-platform",
+            "openai-router",
+            "--specialist-model",
+            ROUTER_MODEL,
+        ]
+    )
+    assert (ns.specialist_platform, ns.specialist_model) == ("openai-router", ROUTER_MODEL)
+
+
+def _cli_settings(**kw: Any) -> MagicMock:
+    s = MagicMock()
+    s.ANTHROPIC_API_KEY = "a"
+    s.ANTHROPIC_AUTH_TOKEN = None
+    s.GITHUB_TOKEN_RO = "g"
+    s.OPENAI_API_KEY = "o"
+    s.GOOGLE_API_KEY = None
+    s.ARGUS_NO_BENCH_OVERRIDES = True
+    s.ARGUS_BENCH_FILE = None
+    s.ARGUS_SPECIALIST_MODEL = ROUTER_MODEL
+    s.ARGUS_SPECIALIST_PLATFORM = "openai-router"
+    s.ARGUS_ROUTER_API_KEY = "rk"
+    s.ARGUS_ROUTER_BASE_URL = "https://router.example/v1"
+    for k, v in kw.items():
+        setattr(s, k, v)
+    return s
+
+
+def test_check_settings_passes_with_router_config() -> None:
+    _check_settings(_cli_settings())
+
+
+@pytest.mark.parametrize("missing", ["ARGUS_ROUTER_API_KEY", "ARGUS_ROUTER_BASE_URL"])
+def test_check_settings_fails_loudly_without_router_settings(
+    missing: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with pytest.raises(SystemExit):
+        _check_settings(_cli_settings(**{missing: None}))
+    assert missing in caplog.text
+
+
+def test_check_settings_does_not_accept_openai_as_router_substitute() -> None:
+    with pytest.raises(SystemExit):
+        _check_settings(_cli_settings(ARGUS_ROUTER_API_KEY=None, OPENAI_API_KEY="present"))
+
+
+def test_check_settings_rejects_non_http_router_url() -> None:
+    with pytest.raises(SystemExit):
+        _check_settings(_cli_settings(ARGUS_ROUTER_BASE_URL="router.example"))
+
+
+def test_check_settings_does_not_require_router_keys_otherwise() -> None:
+    _check_settings(
+        _cli_settings(
+            ARGUS_SPECIALIST_PLATFORM=None,
+            ARGUS_SPECIALIST_MODEL="claude-sonnet-5-5",
+            ARGUS_ROUTER_API_KEY=None,
+            ARGUS_ROUTER_BASE_URL=None,
+        )
+    )

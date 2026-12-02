@@ -222,6 +222,7 @@ class TestRunReviewConnectivityErrorExit:
             no_prompt_overrides=False,
             specialist_model=_MODEL_OVERRIDE_UNSET,
             frontier_model=_MODEL_OVERRIDE_UNSET,
+            specialist_platform=_MODEL_OVERRIDE_UNSET,
             base_ref=None,
             dismiss=[],
             post=False,

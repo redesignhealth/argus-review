@@ -3,7 +3,8 @@
 A "bench" is a lightweight, human-edited TOML config that decides which
 LLM *platform* (Claude Agent SDK and Gemini have packaged defaults;
 OpenAI Responses has a real runner too, see ``argus.openai_runner``;
-opt-in) and *model* each leaf reviewer in the review pipeline runs on.
+opt-in; ``openai-router`` reuses that runner against an OpenAI-compatible
+model router with its own credentials and opaque model ids) and *model* each leaf reviewer in the review pipeline runs on.
 This is deliberately NOT a dynamic/adaptive routing system -- it is a static,
 PR-reviewed config with a human-editable override chain, in the same
 spirit as ``argus.prompts_runtime``'s prompt override chain.
@@ -36,6 +37,11 @@ opt-out convention), lowest to highest priority:
    on top of everything below it, so it "wins outright" for any key it
    specifies. Raises if the path doesn't exist (the caller explicitly
    asked for it, so a typo should fail loudly, not silently fall through).
+
+``--specialist-platform`` / ``ARGUS_SPECIALIST_PLATFORM`` (with
+``--specialist-model``) selects the bulk reviewers' platform from the CLI or
+environment, applied after every layer above, so it works with overrides
+disabled (see ``_load_bench_cached``).
 
 Setting ``ARGUS_NO_BENCH_OVERRIDES`` truthy skips layers 2-4 and forces
 the packaged default only -- for CI/official runs that must not pick up a
@@ -74,6 +80,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -93,7 +100,12 @@ logger = logging.getLogger(__name__)
 _PACKAGE = "argus"
 _DEFAULT_RESOURCE = "bench_default.toml"
 
-Platform = Literal["claude-sdk", "gemini", "openai-responses"]
+Platform = Literal["claude-sdk", "gemini", "openai-responses", "openai-router"]
+
+#: Platform whose ``model`` is an opaque, caller-chosen id (router model ids
+#: are account-specific), so it bypasses the alias map and the model-family
+#: compatibility check. Only its shape is validated (see ``validate_router_model_id``).
+ROUTER_PLATFORM: Final = "openai-router"
 
 _VALID_PLATFORMS: Final[frozenset[str]] = frozenset(get_args(Platform))
 _VALID_CACHING: Final[frozenset[str]] = frozenset({"auto", "off", "on"})
@@ -104,6 +116,21 @@ _VALID_MODEL_ALIASES: Final[frozenset[str]] = frozenset(model_aliases.ALIAS_MAP)
 _TOP_LEVEL_KEYS: Final[frozenset[str]] = frozenset({"bulk_reviewer", "roles"})
 _BULK_KEYS: Final[frozenset[str]] = frozenset({"platform", "model", "caching"})
 _ROLE_KEYS: Final[frozenset[str]] = frozenset({"platform", "model", "prompt_name", "caching"})
+
+# Conservative shape for an opaque router model id: starts with an
+# alphanumeric (so it can never be mistaken for a CLI flag), then letters,
+# digits and ``. _ : / @ + -``; no whitespace or control characters.
+_ROUTER_MODEL_ID_RE: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}")
+
+
+def validate_router_model_id(value: Any, where: str) -> None:
+    """Raise ``ValueError`` unless ``value`` is a plausibly shaped router model id."""
+    if not isinstance(value, str) or _ROUTER_MODEL_ID_RE.fullmatch(value) is None:
+        raise ValueError(
+            f"{where}: router model id must be 1-128 characters, start with a letter or "
+            f"digit, and contain only letters, digits and . _ : / @ + - (got {value!r})"
+        )
+
 
 _MODEL_FAMILY_TO_PLATFORM: Final[dict[str, Platform]] = {
     "claude": "claude-sdk",
@@ -355,11 +382,38 @@ def _resolve_bench_settings(settings: Any = None) -> tuple[bool, str | None, str
     return (no_overrides, bench_file, specialist_model)
 
 
+def _resolve_specialist_platform(settings: Any = None) -> str | None:
+    """Resolve ``ARGUS_SPECIALIST_PLATFORM`` from an injected object or the environment.
+
+    Follows the same injection rules as :func:`_extract_bench_settings`: a real
+    settings object is authoritative (never falls back to ``os.environ``), while
+    an unconfigured mock falls back to the ambient environment.
+    """
+    from unittest.mock import NonCallableMock
+
+    if settings is None or (
+        isinstance(settings, NonCallableMock)
+        and "ARGUS_SPECIALIST_PLATFORM" not in settings.__dict__
+    ):
+        return os.environ.get("ARGUS_SPECIALIST_PLATFORM") or None
+    value = getattr(settings, "ARGUS_SPECIALIST_PLATFORM", None)
+    return value if isinstance(value, str) and value else None
+
+
+# Default alias per platform when --specialist-platform is given without a model.
+_PLATFORM_DEFAULT_MODEL: Final[dict[str, str]] = {
+    "claude-sdk": "claude-default",
+    "gemini": "gemini-mini",
+    "openai-responses": "gpt-mini",
+}
+
+
 @lru_cache(maxsize=16)
 def _load_bench_cached(
     no_bench_overrides: bool,
     bench_file: str | None,
     specialist_model: str | None,
+    specialist_platform: str | None = None,
 ) -> dict[str, Any]:
     merged = _load_packaged_default()
 
@@ -377,7 +431,31 @@ def _load_bench_cached(
     # overrides the system reviewer and specialist reviewers. When set,
     # force bulk_reviewer to claude-sdk with claude-default so the override
     # controls the bulk reviewer roles as documented.
-    if specialist_model:
+    #
+    # --specialist-platform / ARGUS_SPECIALIST_PLATFORM additionally names the
+    # platform for the bulk reviewers. Like --specialist-model it is applied
+    # after (and so wins over) every override layer, so it keeps working when
+    # ARGUS_NO_BENCH_OVERRIDES is set. With ``openai-router`` the model is an
+    # opaque router model id, used for the bulk reviewers only: the writer and
+    # every other role keep their direct-provider models (see argus.llm.models).
+    if specialist_platform:
+        _validate_platform(specialist_platform, "ARGUS_SPECIALIST_PLATFORM")
+        bulk = merged["bulk_reviewer"]
+        bulk["platform"] = specialist_platform
+        if specialist_platform == ROUTER_PLATFORM:
+            if not specialist_model:
+                raise ValueError(
+                    "ARGUS_SPECIALIST_PLATFORM=openai-router requires a router model id "
+                    "(--specialist-model / ARGUS_SPECIALIST_MODEL)"
+                )
+            bulk["model"] = specialist_model
+        elif specialist_platform == "claude-sdk":
+            # Same as --specialist-model alone: the concrete id reaches the
+            # Claude runner through argus.llm.models.CLAUDE_DEFAULT.
+            bulk["model"] = "claude-default"
+        else:
+            bulk["model"] = specialist_model or _PLATFORM_DEFAULT_MODEL[specialist_platform]
+    elif specialist_model:
         merged["bulk_reviewer"]["platform"] = "claude-sdk"
         merged["bulk_reviewer"]["model"] = "claude-default"
 
@@ -392,7 +470,9 @@ def load_bench(settings: Any = None) -> dict[str, Any]:
     a reload (e.g. in tests, or after mutating ``os.environ``).
     """
     no_overrides, bench_file, specialist_model = _resolve_bench_settings(settings)
-    return _load_bench_cached(no_overrides, bench_file, specialist_model)
+    return _load_bench_cached(
+        no_overrides, bench_file, specialist_model, _resolve_specialist_platform(settings)
+    )
 
 
 def clear_cache() -> None:
@@ -447,7 +527,17 @@ def _validate_prompt_name(name: Any, where: str) -> None:
         )
 
 
+def _validate_model_for_platform(platform: Any, model: Any, where: str) -> None:
+    """Validate ``model`` for ``platform``: opaque-id shape for the router, alias otherwise."""
+    if platform == ROUTER_PLATFORM:
+        validate_router_model_id(model, where)
+    else:
+        _validate_model(model, where)
+
+
 def _validate_model_platform_compatibility(platform: str, model: str, where: str) -> None:
+    if platform == ROUTER_PLATFORM:
+        return  # router model ids are opaque; any family prefix is legitimate
     expected_platform = infer_platform_for_model(model)
     if expected_platform is not None and platform != expected_platform:
         raise ValueError(
@@ -486,7 +576,7 @@ def _validate_raw_bench(raw: dict[str, Any]) -> None:
         if required not in bulk:
             raise ValueError(f"[bulk_reviewer] missing required key {required!r}")
     _validate_platform(bulk["platform"], "[bulk_reviewer]")
-    _validate_model(bulk["model"], "[bulk_reviewer]")
+    _validate_model_for_platform(bulk["platform"], bulk["model"], "[bulk_reviewer]")
     _validate_caching(bulk.get("caching", "auto"), "[bulk_reviewer]")
     _validate_model_platform_compatibility(bulk["platform"], bulk["model"], "[bulk_reviewer]")
 
@@ -507,7 +597,7 @@ def _validate_raw_bench(raw: dict[str, Any]) -> None:
             if required not in role_table:
                 raise ValueError(f"{where} missing required key {required!r}")
         _validate_platform(role_table["platform"], where)
-        _validate_model(role_table["model"], where)
+        _validate_model_for_platform(role_table["platform"], role_table["model"], where)
         _validate_caching(role_table.get("caching", "auto"), where)
         _validate_prompt_name(role_table["prompt_name"], where)
         _validate_model_platform_compatibility(role_table["platform"], role_table["model"], where)
@@ -770,6 +860,9 @@ PLATFORM_RUNNERS: Final[dict[str, RunnerFn]] = {
     "claude-sdk": _claude_sdk_runner,
     "gemini": _gemini_runner,
     "openai-responses": _openai_runner,
+    # Same Responses runner; ``run_session_openai`` picks the router's own
+    # credentials, base URL and opaque model id from ``entry.platform``.
+    ROUTER_PLATFORM: _openai_runner,
 }
 
 

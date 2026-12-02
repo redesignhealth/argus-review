@@ -213,6 +213,12 @@ argus review owner/repo --pr 123 --specialist-model claude-opus-5-5 --frontier-m
 # hardcoded default instead.
 argus review owner/repo --pr 123 --specialist-model ""
 
+# Run only the bulk reviewers on an OpenAI-compatible model router (needs
+# ARGUS_ROUTER_API_KEY and ARGUS_ROUTER_BASE_URL; works with bench overrides
+# disabled; the key is sent to that base URL, so use a trusted host). The
+# planner, writer and other roles keep their direct providers. See docs/BENCH.md.
+argus review owner/repo --pr 123 --specialist-platform openai-router --specialist-model some-router-model
+
 # Inspect and export the packaged prompts
 argus prompts list
 argus prompts export ./my-prompts

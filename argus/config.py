@@ -99,8 +99,24 @@ class Settings(BaseSettings):
             ``claude-sonnet-5-5``). Set via ``--specialist-model``; read
             directly from ``os.environ`` by ``argus.llm.models`` at import
             time and by ``argus.bench`` (where setting it forces bulk reviewers
-            to claude-sdk with claude-default). Also read off a ``Settings``
+            to claude-sdk with claude-default, unless ARGUS_SPECIALIST_PLATFORM
+            names another platform). Also read off a ``Settings``
             instance during bench resolution when dependency-injected.
+        ARGUS_SPECIALIST_PLATFORM: Platform for the bulk reviewers (system
+            generalists, specialists, tests-and-docs): ``claude-sdk``,
+            ``gemini``, ``openai-responses`` or ``openai-router``. Set via
+            ``--specialist-platform``. Used with ARGUS_SPECIALIST_MODEL; with
+            ``openai-router`` that model is an opaque router model id used by the
+            bulk reviewers ONLY (the writer, lite-review path and every other
+            role keep their direct-provider models). Applied after every bench
+            override layer, so it works under ARGUS_NO_BENCH_OVERRIDES.
+        ARGUS_ROUTER_API_KEY / ARGUS_ROUTER_BASE_URL: Credentials for the
+            ``openai-router`` platform, an OpenAI-compatible (Responses API)
+            model router. Both are required when that platform is selected and
+            are never substituted by OPENAI_API_KEY / OPENAI_BASE_URL, which keep
+            serving structured-output extraction and the ``openai-responses``
+            platform. ARGUS_ROUTER_API_KEY is sent as a Bearer token to
+            whatever ARGUS_ROUTER_BASE_URL names; point it only at a trusted host.
         ARGUS_FRONTIER_MODEL: Override the model used by the planner,
             coverage check, and cross-cutting reviewer
             (``argus.llm.models.CLAUDE_FRONTIER`` / ``CLAUDE_OPUS``). Set via
@@ -183,6 +199,9 @@ class Settings(BaseSettings):
     ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE: bool = False
     ARGUS_REPO_CACHE: str | None = None
     ARGUS_SPECIALIST_MODEL: str | None = None
+    ARGUS_SPECIALIST_PLATFORM: str | None = None
+    ARGUS_ROUTER_API_KEY: str | None = None
+    ARGUS_ROUTER_BASE_URL: str | None = None
     ARGUS_FRONTIER_MODEL: str | None = None
 
     LANGSMITH_API_KEY: str | None = None
