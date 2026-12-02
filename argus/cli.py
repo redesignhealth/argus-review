@@ -214,6 +214,7 @@ def _check_settings(settings: "Settings") -> None:
         logger.error("Invalid bench configuration: %s", exc)
         sys.exit(1)
 
+    invalid: list[str] = []
     platforms_needed: set[str] = set()
     bulk = raw_bench.get("bulk_reviewer")
     if isinstance(bulk, dict) and "platform" in bulk:
@@ -227,20 +228,24 @@ def _check_settings(settings: "Settings") -> None:
     if "openai-router" in platforms_needed:
         if not settings.ARGUS_ROUTER_API_KEY:
             missing.append("ARGUS_ROUTER_API_KEY")
-        if not settings.ARGUS_ROUTER_BASE_URL:
+        router_url = (settings.ARGUS_ROUTER_BASE_URL or "").strip()
+        if not router_url:
             missing.append("ARGUS_ROUTER_BASE_URL")
         else:
             from argus.openai_runner import router_base_url_error
 
-            url_error = router_base_url_error(settings.ARGUS_ROUTER_BASE_URL)
+            url_error = router_base_url_error(router_url)
             if url_error is not None:
-                missing.append(f"ARGUS_ROUTER_BASE_URL (invalid: {url_error})")
+                invalid.append(f"ARGUS_ROUTER_BASE_URL {url_error}")
 
+    if invalid:
+        logger.error("Invalid settings: %s.", "; ".join(invalid))
     if missing:
         logger.error(
             "Missing required secrets: %s. Add them to your shell or .env file.",
             ", ".join(missing),
         )
+    if missing or invalid:
         sys.exit(1)
 
 
@@ -726,13 +731,13 @@ def _run_review(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
     # Applied AFTER _load_settings(), not before: _load_settings() calls
     # load_dotenv_early(..., override=False), which repopulates any env var
     # that is CURRENTLY ABSENT from a .env file. An explicit
-    # --specialist-model ""/--frontier-model "" clears the var by popping it
-    # (see _apply_model_override_flag) -- applying that pop before the
+    # --specialist-model ""/--frontier-model ""/--specialist-platform "" clears the var by
+    # setting it to empty (see _apply_model_override_flag) -- applying that clear before the
     # dotenv reload would let a .env file defining the same var silently
     # resurrect it right before argus.llm.models is ever imported, defeating
     # the documented "clear an already-set override for this run" behavior.
     # Running these calls last, after every other env-mutating step in this
-    # function, is what makes them the actual final word on these two vars.
+    # function, is what makes them the actual final word on these three vars.
     _apply_model_override_flag("ARGUS_SPECIALIST_MODEL", args.specialist_model)
     _apply_model_override_flag("ARGUS_FRONTIER_MODEL", args.frontier_model)
     _apply_model_override_flag("ARGUS_SPECIALIST_PLATFORM", args.specialist_platform)

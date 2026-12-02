@@ -150,6 +150,10 @@ argus review owner/repo --pr 123 \
   --specialist-platform openai-router --specialist-model some-router-model
 ```
 
+The example sets `ARGUS_NO_BENCH_OVERRIDES=1` rather than passing
+`--no-prompt-overrides`: that flag only ignores prompt override directories and
+does not disable bench override files.
+
 `--specialist-platform` / `ARGUS_SPECIALIST_PLATFORM` is applied after every
 override layer and takes `claude-sdk`, `gemini`, `openai-responses` or
 `openai-router`. Without it, `--specialist-model` alone behaves as before (it

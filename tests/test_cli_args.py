@@ -284,7 +284,9 @@ class TestApplyModelOverrideFlag:
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Regression test for a BLOCKING Argus finding: an explicit
-        --specialist-model "" clears the env var by popping it, but
+        --specialist-model "" (and --frontier-model / --specialist-platform "") clears
+        the env var (by setting it to empty, not popping it), but a pop alone would be
+        undone, since
         _load_settings() calls load_dotenv_early(..., override=False), which
         repopulates any var CURRENTLY ABSENT from a .env file. Applying the
         clear before that reload would let a .env file defining the same var
@@ -303,9 +305,10 @@ class TestApplyModelOverrideFlag:
         # that is CURRENTLY ABSENT -- it never overwrites one already present,
         # so starting from "already set" wouldn't exercise the resurrection
         # path at all. Absent is also the realistic starting state right
-        # after --specialist-model "" has popped it (the scenario this
+        # after a clear has removed it (the scenario this
         # ordering fix protects).
-        monkeypatch.delenv("ARGUS_SPECIALIST_MODEL", raising=False)
+        monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "placeholder")  # restores on teardown
+        monkeypatch.delenv("ARGUS_SPECIALIST_MODEL")
 
         # Simulate _run_review's fixed ordering: the dotenv reload happens
         # first (as it does inside _load_settings()) -- since the var is

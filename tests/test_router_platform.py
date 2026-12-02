@@ -623,7 +623,15 @@ def test_router_base_url_accepted(url: str) -> None:
 
 @pytest.mark.parametrize(
     "url",
-    ["http://router.example/v1", "router.example", "ftp://router.example", "https://", "http://"],
+    [
+        "http://router.example/v1",
+        "router.example",
+        "ftp://router.example",
+        "https://",
+        "http://",
+        "https://user:pw@router.example/v1",
+        "https://user@router.example/v1",
+    ],
 )
 def test_router_base_url_rejected_in_client_credentials(url: str) -> None:
     with pytest.raises(OpenAIError, match="ARGUS_ROUTER_BASE_URL"):
@@ -645,3 +653,60 @@ def test_check_settings_rejects_cleartext_remote_url_and_reports_everything(
 
 def test_check_settings_allows_localhost_http() -> None:
     _check_settings(_cli_settings(ARGUS_ROUTER_BASE_URL="http://localhost:8080/v1"))
+
+
+def test_client_credentials_use_the_stripped_url() -> None:
+    _, base = _client_credentials(
+        _entry(), _settings(ARGUS_ROUTER_BASE_URL="  https://router.example/v1\n")
+    )
+    assert base == "https://router.example/v1"
+
+
+def test_client_credentials_blank_url_is_missing() -> None:
+    with pytest.raises(OpenAIError, match="required"):
+        _client_credentials(_entry(), _settings(ARGUS_ROUTER_BASE_URL="   "))
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("router.example", "must be an https:// URL"),
+        ("ftp://router.example", "must be an https:// URL"),
+        ("http://router.example/v1", "must use https://"),
+        ("https://user:pw@router.example/v1", "must not contain credentials"),
+    ],
+)
+def test_check_settings_reports_invalid_url_under_its_own_heading(
+    url: str, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with pytest.raises(SystemExit):
+        _check_settings(_cli_settings(ARGUS_ROUTER_BASE_URL=url, ARGUS_ROUTER_API_KEY=None))
+    assert "Invalid settings: ARGUS_ROUTER_BASE_URL " + reason in caplog.text
+    assert "Missing required secrets: ARGUS_ROUTER_API_KEY." in caplog.text
+    assert "BASE_URL" not in caplog.text.split("Missing required secrets:")[1]
+
+
+def test_check_settings_accepts_url_with_surrounding_whitespace() -> None:
+    _check_settings(_cli_settings(ARGUS_ROUTER_BASE_URL=" https://router.example/v1 "))
+
+
+@pytest.mark.asyncio
+async def test_router_logs_dropped_reasoning_once_at_debug(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.DEBUG, logger="argus.openai_runner"):
+        await _run(_entry(), _two_turns(), tmp_path)
+    assert sum("drops reasoning items" in m for m in caplog.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_router_requested_model_is_sanitised_in_served_log(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    r1, r2 = _two_turns()
+    _resp_with_cost(r1, model="vendor/a")
+    _resp_with_cost(r2, model="vendor/a")
+    with caplog.at_level(logging.INFO, logger="argus.openai_runner"):
+        await _run(_entry("bad\nFAKE LOG"), [r1, r2], tmp_path)
+    line = next(m for m in caplog.messages if "served by" in m)
+    assert "\n" not in line and "badFAKE LOG" in line

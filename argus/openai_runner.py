@@ -437,6 +437,11 @@ def _replayable_item(item: Any) -> Any:
     return dumped
 
 
+def _json_size(items: list[Any]) -> int:
+    """Character length of ``items`` serialised as JSON (an estimate of request growth)."""
+    return len(json.dumps(items, default=str))
+
+
 def _parse_router_cost(value: Any) -> float | None:
     """Return a router-reported cost as a finite, non-negative float, else ``None``.
 
@@ -468,14 +473,19 @@ def _sanitize_for_log(value: str, limit: int = _MAX_LOGGED_MODEL_CHARS) -> str:
 def router_base_url_error(url: str) -> str | None:
     """Return why ``url`` is not an acceptable router base URL, or ``None`` if it is.
 
+    Callers strip surrounding whitespace once and pass (and later use) the stripped value.
+
     ``https://`` is required because the router key is sent as a Bearer token;
     ``http://`` is allowed only for localhost, 127.0.0.1 and ::1.
     """
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(url)
         host = parts.hostname
+        has_userinfo = parts.username is not None or parts.password is not None
     except ValueError:
         return "is not a valid URL"
+    if has_userinfo:
+        return "must not contain credentials (user:password@)"
     if parts.scheme == "https" and host:
         return None
     if parts.scheme == "http" and host in _LOCAL_HTTP_HOSTS:
@@ -501,6 +511,7 @@ def _client_credentials(entry: BenchEntry, settings: Any) -> tuple[str | None, s
         router_url = getattr(settings, "ARGUS_ROUTER_BASE_URL", None)
         if not isinstance(router_key, str) or not router_key:
             raise OpenAIError("ARGUS_ROUTER_API_KEY is required for the openai-router platform")
+        router_url = router_url.strip() if isinstance(router_url, str) else router_url
         if not isinstance(router_url, str) or not router_url:
             raise OpenAIError("ARGUS_ROUTER_BASE_URL is required for the openai-router platform")
         url_error = router_base_url_error(router_url)
@@ -560,6 +571,9 @@ async def _run_turns(
     served_models: list[str] = []
     cost_warned = False
     replay_warned = False
+    reasoning_drop_logged = False
+    # Running size of the replayed history, grown by what each turn appends.
+    replay_chars = len(user_message)
     stateless = entry.platform == ROUTER_PLATFORM
     # Stateless (router) sessions replay the whole conversation every turn.
     history: list[Any] = [{"role": "user", "content": user_message}]
@@ -742,7 +756,16 @@ async def _run_turns(
                         # order; the matching function_call_output items are appended
                         # below.
                         replayed = [_replayable_item(item) for item in output_items]
-                        history.extend(item for item in replayed if item is not None)
+                        if not reasoning_drop_logged and any(r is None for r in replayed):
+                            reasoning_drop_logged = True
+                            logger.debug(
+                                "Router session [%s] drops reasoning items without encrypted "
+                                "content from the replayed history",
+                                label or "unlabeled",
+                            )
+                        kept = [item for item in replayed if item is not None]
+                        history.extend(kept)
+                        replay_chars += _json_size(kept)
                     tool_outputs = []
                     finished = False
                     for call in function_calls:
@@ -799,8 +822,8 @@ async def _run_turns(
 
                     if stateless:
                         history.extend(tool_outputs)
+                        replay_chars += _json_size(tool_outputs)
                         if not replay_warned:
-                            replay_chars = len(json.dumps(history, default=str))
                             if replay_chars > _REPLAY_WARN_CHARS:
                                 replay_warned = True
                                 logger.warning(
@@ -812,7 +835,8 @@ async def _run_turns(
                                     replay_chars,
                                     _REPLAY_WARN_CHARS,
                                 )
-                    previous_response_id = getattr(response, "id", None)
+                    if not stateless:
+                        previous_response_id = getattr(response, "id", None)
                 else:
                     # `for...else`: only reached if every iteration executed a
                     # function call and none was finish_review, i.e. exhausted.
@@ -851,7 +875,7 @@ async def _run_turns(
             logger.info(
                 "Router session [%s] requested model=%s, served by: %s",
                 label or "unlabeled",
-                model,
+                _sanitize_for_log(model),
                 ", ".join(served_models),
             )
         try:
