@@ -63,7 +63,12 @@ Tier semantics:
 Runtime overrides:
     ``ARGUS_SPECIALIST_MODEL`` (``--specialist-model``) overrides
     ``CLAUDE_DEFAULT`` -- the model used by the system reviewer, specialist
-    reviewers, the writer, and the lite-review path.
+    reviewers, the writer, and the lite-review path -- unless
+    ``ARGUS_SPECIALIST_PLATFORM`` names a non-Claude platform, in which case the
+    model is for the bulk reviewers only and ``CLAUDE_DEFAULT`` is left alone.
+    Like the model variables, ``ARGUS_SPECIALIST_PLATFORM`` is read from
+    ``os.environ`` at import time (the CLI loads ``.env`` into the environment
+    first); a platform that exists only on a ``Settings`` object is not seen here.
 
     ``ARGUS_FRONTIER_MODEL`` (``--frontier-model``) overrides both
     ``CLAUDE_FRONTIER`` (planner, coverage) and ``CLAUDE_OPUS``
@@ -202,7 +207,24 @@ GPT_FRONTIER: Final[str] = ALIAS_MAP["gpt-frontier"]
 GPT_MINI: Final[str] = ALIAS_MAP["gpt-mini"]
 CLAUDE_FRONTIER: Final[str] = _env_override("ARGUS_FRONTIER_MODEL", ALIAS_MAP["claude-frontier"])
 CLAUDE_OPUS: Final[str] = _env_override("ARGUS_FRONTIER_MODEL", ALIAS_MAP["claude-opus"])
-CLAUDE_DEFAULT: Final[str] = _env_override("ARGUS_SPECIALIST_MODEL", ALIAS_MAP["claude-default"])
+
+
+def _specialist_model_applies_to_claude() -> bool:
+    """False when ``ARGUS_SPECIALIST_PLATFORM`` sends ``ARGUS_SPECIALIST_MODEL`` elsewhere.
+
+    With a non-Claude bulk-reviewer platform the model id is meant for the bulk
+    reviewers only (and may be an opaque router id), so it must not repoint
+    ``CLAUDE_DEFAULT``, which also serves the writer and the lite-review path.
+    """
+    platform = os.environ.get("ARGUS_SPECIALIST_PLATFORM")
+    return not platform or platform == "claude-sdk"
+
+
+CLAUDE_DEFAULT: Final[str] = (
+    _env_override("ARGUS_SPECIALIST_MODEL", ALIAS_MAP["claude-default"])
+    if _specialist_model_applies_to_claude()
+    else ALIAS_MAP["claude-default"]
+)
 CLAUDE_MINI: Final[str] = ALIAS_MAP["claude-mini"]
 GEMINI_FRONTIER: Final[str] = ALIAS_MAP["gemini-frontier"]
 GEMINI_MINI: Final[str] = ALIAS_MAP["gemini-mini"]

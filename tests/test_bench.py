@@ -551,8 +551,13 @@ class TestResolveWiringStatusWarning:
 
 
 class TestPlatformRunners:
-    def test_platform_runners_has_all_three_platforms(self) -> None:
-        assert set(bench.PLATFORM_RUNNERS) == {"claude-sdk", "gemini", "openai-responses"}
+    def test_platform_runners_has_all_platforms(self) -> None:
+        assert set(bench.PLATFORM_RUNNERS) == {
+            "claude-sdk",
+            "gemini",
+            "openai-responses",
+            "openai-router",
+        }
 
     @pytest.mark.asyncio
     async def test_claude_sdk_runner_delegates_to_run_session_isolated(self) -> None:
