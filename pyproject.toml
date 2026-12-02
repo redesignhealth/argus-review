@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Redesign Health" }]
 requires-python = ">=3.12,<3.14"
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     # PyPI's license badge and license-filter still read the trove
     # classifier, not the SPDX `license` field above -- keep both until
