@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import subprocess
 import sys
 from typing import Any
@@ -738,18 +739,18 @@ async def test_router_replay_warning_counts_kept_items_and_fires_once(
 ) -> None:
     from openai.types.responses import ResponseReasoningItem
 
-    # A tiny user message, so only kept items and tool outputs can cross the threshold.
+    # Tiny user message and tiny function_call arguments, so only the kept
+    # reasoning item and the tool outputs can cross the threshold. The dropped
+    # reasoning item is huge: if it were counted, the warning would report 5000+.
     responses = []
     for i in range(3):
-        r = _make_response(
-            calls=[("glob_files", {"pattern": "*.nomatch" + "x" * 400})], resp_id=f"r_{i}"
-        )
-        r.output.insert(
-            0,
+        r = _make_response(calls=[("glob_files", {"pattern": "*.nomatch"})], resp_id=f"r_{i}")
+        r.output[0:0] = [
+            ResponseReasoningItem(id="rs_drop_" + "d" * 5000, type="reasoning", summary=[]),
             ResponseReasoningItem(
                 id=f"rs_{i}", type="reasoning", summary=[], encrypted_content="e" * 300
             ),
-        )
+        ]
         responses.append(r)
     responses.append(_make_response(calls=[("finish_review", {"files_explored": []})]))
     client = _make_fake_client(responses)
@@ -765,7 +766,10 @@ async def test_router_replay_warning_counts_kept_items_and_fires_once(
             settings=_settings(),
             repo_root=str(tmp_path),
         )
-    assert sum("characters of input" in m for m in caplog.messages) == 1
+    warnings = [m for m in caplog.messages if "characters of input" in m]
+    assert len(warnings) == 1
+    reported = int(re.search(r"replays (\d+) characters", warnings[0]).group(1))  # type: ignore[union-attr]
+    assert 1000 < reported < 3000
 
 
 @pytest.mark.asyncio

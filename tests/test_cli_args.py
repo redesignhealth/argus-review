@@ -284,15 +284,13 @@ class TestApplyModelOverrideFlag:
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Regression test for a BLOCKING Argus finding: an explicit
-        --specialist-model "" (and --frontier-model / --specialist-platform "") clears
-        the env var (by setting it to empty, not popping it), but a pop alone would be
-        undone, since
-        _load_settings() calls load_dotenv_early(..., override=False), which
-        repopulates any var CURRENTLY ABSENT from a .env file. Applying the
-        clear before that reload would let a .env file defining the same var
-        silently resurrect it right before argus.llm.models is imported --
-        completely defeating the documented "clear an already-set override"
-        behavior. _run_review fixes this by applying
+        --specialist-model "" (and --frontier-model / --specialist-platform "")
+        clears the env var by setting it to empty. _load_settings() calls
+        load_dotenv_early(..., override=False), which fills in any var that is
+        CURRENTLY ABSENT from a .env file. Applying the clear before that reload
+        let a .env file that defines the same var silently refill it right before
+        argus.llm.models is imported (if the clear had left it absent) -- defeating
+        the documented "clear an already-set override" behavior. _run_review fixes this by applying
         _apply_model_override_flag AFTER _load_settings(), not before; this
         test exercises that exact ordering directly (dotenv reload, then the
         clear), rather than asserting on _run_review's source layout.
@@ -303,11 +301,10 @@ class TestApplyModelOverrideFlag:
         (tmp_path / ".env").write_text("ARGUS_SPECIALIST_MODEL=claude-sonnet-5\n")
         # Absent, not pre-set: load_dotenv(override=False) only fills in a var
         # that is CURRENTLY ABSENT -- it never overwrites one already present,
-        # so starting from "already set" wouldn't exercise the resurrection
-        # path at all. Absent is also the realistic starting state right
-        # a var that was never set in the process (the scenario this ordering
-        # fix protects). The present-but-empty state a clear leaves behind is
-        # covered by test_cleared_empty_value_is_not_resurrected_by_dotenv below.
+        # so starting from "already set" wouldn't exercise the reload path at
+        # all. This models a var that was never set in the process. The
+        # present-but-empty state that a clear leaves behind is covered by
+        # test_cleared_empty_value_is_not_resurrected_by_dotenv below.
         monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "placeholder")  # restores on teardown
         monkeypatch.delenv("ARGUS_SPECIALIST_MODEL")
 
@@ -319,9 +316,8 @@ class TestApplyModelOverrideFlag:
         assert os.environ["ARGUS_SPECIALIST_MODEL"] == "claude-sonnet-5"
         # ...and only then does the explicit clear run, so it's the last
         # word on this var regardless of what the .env file just set. Under
-        # the old (buggy) ordering -- clear first, from an already-absent
-        # var, then dotenv reload -- this same .env content would have
-        # resurrected the var right back after the "clear".
+        # an ordering that cleared first and reloaded .env afterwards, a var
+        # that was absent would have been refilled from this same .env content.
         _apply_model_override_flag("ARGUS_SPECIALIST_MODEL", "")
 
         assert os.environ["ARGUS_SPECIALIST_MODEL"] == ""
@@ -334,11 +330,20 @@ class TestApplyModelOverrideFlag:
         from argus.cli import _apply_model_override_flag
         from argus.dotenv_utils import load_dotenv_early
 
-        (tmp_path / ".env").write_text("ARGUS_SPECIALIST_MODEL=claude-sonnet-5\n")
+        (tmp_path / ".env").write_text(
+            "ARGUS_SPECIALIST_MODEL=claude-sonnet-5\nARGUS_TEST_DOTENV_MARKER=loaded\n"
+        )
+        for var in ("ARGUS_NO_DOTENV", "AWS_LAMBDA_FUNCTION_NAME", "ENV_FILE"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("ARGUS_TEST_DOTENV_MARKER", "placeholder")  # restores on teardown
+        monkeypatch.delenv("ARGUS_TEST_DOTENV_MARKER")
         monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "claude-opus-5")
         _apply_model_override_flag("ARGUS_SPECIALIST_MODEL", "")
         assert os.environ["ARGUS_SPECIALIST_MODEL"] == ""
-        load_dotenv_early(start=tmp_path, env_filename=".env")
+        assert load_dotenv_early(start=tmp_path, env_filename=".env") is not None
+        # The .env file really was loaded...
+        assert os.environ["ARGUS_TEST_DOTENV_MARKER"] == "loaded"
+        # ...yet it did not refill the cleared (present but empty) variable.
         assert os.environ["ARGUS_SPECIALIST_MODEL"] == ""
 
     def test_apply_model_override_flag_calls_come_after_load_settings_in_source(self) -> None:

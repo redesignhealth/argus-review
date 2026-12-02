@@ -133,8 +133,11 @@ and `ARGUS_SESSION_TIMEOUT`), pointed at the router:
   encrypted content are left out of the replay, since a stateless router cannot
   resolve them. The turn cap and `ARGUS_SESSION_TIMEOUT` still apply. The models
   that actually served the calls (an auto-routing id may resolve to another model) are logged once per session.
-- The router client is wrapped for tracing like the other OpenAI clients, so
-  router sessions, including their prompts, are traced when tracing is enabled.
+- The router client is wrapped for tracing like the other OpenAI clients.
+  Tracing is off unless `LANGSMITH_API_KEY` is set (Argus then also enables
+  LangSmith tracing). When it is on, full request and response payloads are
+  exported, including the replayed history and tool outputs, which can contain
+  repository content.
 - Known limitation: because the full history is resent every turn, request size
   grows with every tool output and a long session can approach the router's
   context limit. Argus does not truncate or compact the history; it logs a
