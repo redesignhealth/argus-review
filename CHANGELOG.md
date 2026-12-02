@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-02
+
+The changed entry on the precheck scanner gate's note and the first fixed entry (on rounds forced to `BLOCKING`) first shipped in 0.5.1, which was tagged without a changelog heading.
+
 ### Added
 
 - `openai-router` bench platform: run the bulk reviewers (system generalists, named specialists, tests-and-docs) on an OpenAI-compatible model router that speaks the Responses API, by reusing the existing OpenAI Responses runner (tool loop, turn budget, timeout and structured findings are unchanged). It has its own settings, `ARGUS_ROUTER_API_KEY` and `ARGUS_ROUTER_BASE_URL`, and never falls back to `OPENAI_API_KEY` / `OPENAI_BASE_URL`, which keep serving structured-output extraction and the `openai-responses` platform. Both router settings are checked at start-up, next to the Gemini credential check, and a missing or invalid one exits before any review work; the base URL must be `https://` (`http://` only for localhost, 127.0.0.1 and ::1). The router model id is an opaque, caller-chosen string: it skips the alias map and the model-family check, and only its shape is validated (1-128 characters, starting with a letter or digit, then letters, digits and `. _ : / @ + -`). Router sessions are stateless: each turn sends `store=false` and the whole conversation, replaying earlier output items (reasoning items without encrypted content are left out), with no `previous_response_id`, because routers do not replay a prior response server-side. Cost is the sum of the router's own `usage.cost` (0.0, with one warning per session, when a response carries no usable cost), never looked up in a price table, and the models that actually served the calls are logged once per session. `ARGUS_ROUTER_API_KEY` is sent as a Bearer token to whatever `ARGUS_ROUTER_BASE_URL` names, so point it only at a trusted host.
@@ -502,7 +506,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   packaged set.
 - `argus --version`, `argus prompts list`, and `argus prompts export`.
 
-[Unreleased]: https://github.com/redesignhealth/argus-review/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/redesignhealth/argus-review/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/redesignhealth/argus-review/compare/v0.5.1...v0.6.0
+[0.5.1]: https://github.com/redesignhealth/argus-review/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/redesignhealth/argus-review/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/redesignhealth/argus-review/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/redesignhealth/argus-review/compare/v0.4.1...v0.4.2
