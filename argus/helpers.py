@@ -242,7 +242,7 @@ def reviewer_only_labels(failed_labels: list[tuple[str, str]]) -> list[tuple[str
 
     **Call this ONLY when the caller has confirmed
     ``apply_precheck_scanner_failure_gate`` already added its own
-    BLOCKING/deterministic-precheck finding for the same precheck
+    BLOCKING/precheck-scanner-failure finding for the same precheck
     failures this round** (i.e. its return value was ``True`` --
     :func:`apply_precheck_gate_and_surface_degraded_coverage` calls the
     gate before this function specifically so that fact is known; that
@@ -286,7 +286,7 @@ def build_degraded_coverage_findings(
     (non-``gate_added_precheck_finding``) path. Passing precheck entries
     through to this function is intended behavior in that case, not an
     edge case: a failed precheck scanner is only ever additionally
-    surfaced as its own BLOCKING/deterministic-precheck finding by
+    surfaced as its own BLOCKING/precheck-scanner-failure finding by
     ``apply_precheck_scanner_failure_gate`` when
     ``ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE`` is set AND that gate
     actually fired this round; in every other case (the default config),
@@ -362,7 +362,7 @@ def coverage_gap_findings_for_round(
     encoding the fix for a round-3 Argus BLOCKING finding on this PR:
     ``reviewer_only_labels`` must be applied ONLY when
     ``apply_precheck_scanner_failure_gate`` already added its own
-    BLOCKING/deterministic-precheck finding for the same precheck
+    BLOCKING/precheck-scanner-failure finding for the same precheck
     failures this round (``gate_added_precheck_finding``).
 
     Unconditionally filtering ``precheck:``-prefixed entries (an earlier
@@ -481,10 +481,18 @@ def apply_reviewer_failure_gate(
         )
 
 
+# A fail-closed gate appends a finding of its own to the round. These categories mark the
+# gate, not a finding about the reviewed code, so they never count as a confirmed finding.
+# Deliberately NOT {"deterministic-precheck"}: that category is also a verified rule hit from
+# the fast-fail node (graph._node_precheck_fail), which is a confirmed code violation.
+PRECHECK_SCANNER_FAILURE_CATEGORY = "precheck-scanner-failure"
+GATE_MARKER_CATEGORIES = frozenset({"coverage-gap", PRECHECK_SCANNER_FAILURE_CATEGORY})
+
+
 def compute_persisted_finding_counts(findings: list[Finding]) -> tuple[int, int]:
     """Count BLOCKING/SUGGESTION findings for the persisted
     ``blocking_count``/``suggestion_count`` columns, excluding
-    ``category == "coverage-gap"`` entries.
+    ``GATE_MARKER_CATEGORIES`` entries.
 
     Pulled out of ``graph.run_review`` for the same testability reason as
     :func:`build_degraded_coverage_labels`/:func:`reviewer_only_labels`.
@@ -494,15 +502,20 @@ def compute_persisted_finding_counts(findings: list[Finding]) -> tuple[int, int]
     not something a code change to the reviewed PR can ever resolve.
     Letting it inflate these two persisted counts would corrupt historical
     trend analysis with transient failures that have nothing to do with
-    the PR's actual quality. It remains fully visible in
-    ``response.findings``/``review_comment``; only these two aggregate
-    counts exclude it.
+    the PR's actual quality. The ``precheck-scanner-failure`` marker is
+    the scanner-failure gate's own note, excluded for the same reason. Both
+    remain fully visible in ``response.findings``/``review_comment``; only
+    these two aggregate counts exclude them.
     """
     blocking_count = sum(
-        1 for f in findings if f.severity.value == "BLOCKING" and f.category != "coverage-gap"
+        1
+        for f in findings
+        if f.severity.value == "BLOCKING" and f.category not in GATE_MARKER_CATEGORIES
     )
     suggestion_count = sum(
-        1 for f in findings if f.severity.value == "SUGGESTION" and f.category != "coverage-gap"
+        1
+        for f in findings
+        if f.severity.value == "SUGGESTION" and f.category not in GATE_MARKER_CATEGORIES
     )
     return blocking_count, suggestion_count
 
@@ -582,7 +595,7 @@ def apply_precheck_scanner_failure_gate(
     response.findings.append(
         Finding(
             severity=Severity.BLOCKING,
-            category="deterministic-precheck",
+            category=PRECHECK_SCANNER_FAILURE_CATEGORY,
             file=None,
             line=None,
             description=note,

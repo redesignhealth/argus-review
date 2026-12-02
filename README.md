@@ -100,7 +100,14 @@ and no findings. The same happens when the plan needs more reviewers than
 `ARGUS_REVIEWER_DISPATCH_BUDGET` (default 16, range 3-50), or when more
 than 50 gap-fill reviewers are needed. The response carries a `halt`
 object with one of these codes: `scope_split`, `scope_unverified`,
-`dispatch_budget_exceeded`, `gap_fill_cap_exceeded`. A successful review
+`dispatch_budget_exceeded`, `gap_fill_cap_exceeded`, `degraded_coverage`.
+`degraded_coverage` is a different halt: a review that ran but a reviewer
+session or a precheck scanner failed closed with no confirmed finding. It
+keeps the gate's own `coverage-gap` and `precheck-scanner-failure` findings
+in `findings` and `result_json`, but neither counts as a confirmed finding.
+A bench-configuration change, or a scanner that is only missing while
+`ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE` is unset, leaves the verdict the
+review reached. A successful review
 carries a `scope` receipt pinned to the reviewed head SHA.
 
 A halted round is not a reviewed round: it is stored with a null verdict,

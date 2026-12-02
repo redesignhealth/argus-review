@@ -43,6 +43,7 @@ from argus.helpers import (
     apply_bench_config_change_gate,
     apply_precheck_gate_and_surface_degraded_coverage,
     compute_persisted_finding_counts,
+    failed_reviewer_labels,
     filter_diff_for_files,
 )
 from argus.llm.models import ALIAS_MAP, CLAUDE_DEFAULT, CLAUDE_FRONTIER, CLAUDE_MINI
@@ -78,6 +79,7 @@ from argus.models import (
     Finding,
     ReviewRequest,
     ReviewResponse,
+    ReviewHalt,
     RiskLevel,
     ScopeReceipt,
     Severity,
@@ -92,6 +94,8 @@ from argus.supplied_diff import (
 from argus.scope import (
     SCOPE_PROMPT,
     SHA40,
+    halt_comment,
+    inline_code_span,
     validate_expect_head_sha,
     ScopeAssessment,
     ScopeUnverified,
@@ -3881,10 +3885,9 @@ async def run_review(
     # warning path.
     precheck_scanner_failures = result.get("precheck_scanner_failures", [])
     # A halt is a complete BLOCKING response: the gates below would only add dummy findings.
-    halted = response.halt is not None
     gate_added_precheck_finding, failed_labels = (
         (False, [])
-        if halted
+        if response.halt is not None
         else apply_precheck_gate_and_surface_degraded_coverage(
             response,
             findings_models,
@@ -3914,7 +3917,7 @@ async def run_review(
     # forced BLOCKING finding is included in persistence counts.
     bench_config_changes = result.get("bench_config_changes", [])
     bench_config_unconfirmed = result.get("bench_config_unconfirmed")
-    if not halted and apply_bench_config_change_gate(
+    if response.halt is None and apply_bench_config_change_gate(
         response, bench_config_changes, unconfirmed_reason=bench_config_unconfirmed
     ):
         if bench_config_changes:
@@ -3934,12 +3937,44 @@ async def run_review(
 
     # Use head_sha from graph state (populated for both PR and SHA mode)
     reviewed_sha = result.get("head_sha") or request.sha
-    if not halted and response.verdict is Verdict.APPROVE:
-        require_receipt(response.scope, reviewed_sha or "")
-
-    # See compute_persisted_finding_counts' own docstring for why
-    # "coverage-gap" findings are excluded from these two persisted counts.
+    # See compute_persisted_finding_counts' own docstring for why gate markers are excluded
+    # from these two persisted counts. Computed after every gate, because a gate can add a
+    # real finding (the bench-config one), and such a round must not read as finding-free.
     blocking_count, suggestion_count = compute_persisted_finding_counts(response.findings)
+
+    # A gate that forced BLOCKING this round, with no confirmed finding behind it, is a
+    # halt, not a verdict: stored BLOCKING, that row is indistinguishable from a reviewed
+    # BLOCKING round. Only a gate that actually fired counts -- lost coverage with every
+    # gate off (a missing scanner, block-on-failure unset) leaves the round's own verdict.
+    # A round that did confirm a finding keeps its real BLOCKING verdict.
+    degraded_halt = (
+        response.halt is None
+        and response.verdict is Verdict.BLOCKING
+        and not (blocking_count or suggestion_count)
+        and bool(gate_added_precheck_finding or failed_reviewer_labels(findings_models))
+    )
+    if degraded_halt:
+        # Each label is planner-generated free text, so it goes in as one code span: a raw
+        # newline (or a link/mention) would break the Halted block this line sits in.
+        detail = "no finding was confirmed; coverage was lost: " + ", ".join(
+            f"{inline_code_span(label)} ({reason})" for label, reason in failed_labels
+        )
+        response.halt = ReviewHalt(
+            code="degraded_coverage",
+            detail=detail,
+            head_sha=reviewed_sha or "",
+        )
+        response.preflight_reason = "halt: degraded_coverage"
+        response.review_comment = halt_comment(
+            "degraded_coverage",
+            detail,
+            f"Argus completed the round at `{(reviewed_sha or '')[:12]}`",
+            review_round=response.review_round,
+            body=response.review_comment,
+        )
+
+    if response.halt is None and response.verdict is Verdict.APPROVE:
+        require_receipt(response.scope, reviewed_sha or "")
 
     logger.info(
         "Pipeline complete: verdict=%s, round=%d, cost=$%.4f, elapsed=%.1fs",
@@ -3966,7 +4001,7 @@ async def run_review(
         pr_number=request.pr_number,
         # A halt stores verdict=NULL (current_stage=completed) so history readers, which
         # filter on verdict IS NOT NULL, never treat it as a reviewed round.
-        verdict=None if halted else response.verdict.value,
+        verdict=None if response.halt is not None else response.verdict.value,
         risk_level=response.risk_level.value,
         blocking_count=blocking_count,
         suggestion_count=suggestion_count,

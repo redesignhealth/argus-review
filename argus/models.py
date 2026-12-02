@@ -124,6 +124,9 @@ class Finding(BaseModel):
             "deterministic scanner such as semgrep/zizmor), coverage-gap (a reviewer "
             "session or scanner that timed out or crashed, synthesized by "
             "helpers.build_degraded_coverage_findings -- not a real code-quality finding), "
+            "precheck-scanner-failure (the fail-closed scanner gate's own note, synthesized "
+            "by helpers.apply_precheck_scanner_failure_gate -- not a real code-quality "
+            "finding), "
             "argus-self-config (a modification to Argus's own reviewer bench configuration)"
         ),
     )
@@ -214,7 +217,11 @@ class ScopeReceipt(BaseModel):
 
 
 HaltCode = Literal[
-    "scope_split", "scope_unverified", "dispatch_budget_exceeded", "gap_fill_cap_exceeded"
+    "scope_split",
+    "scope_unverified",
+    "dispatch_budget_exceeded",
+    "gap_fill_cap_exceeded",
+    "degraded_coverage",
 ]
 
 

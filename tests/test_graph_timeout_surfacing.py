@@ -339,7 +339,7 @@ class TestDegradedCoverageFindings:
         apply_precheck_gate_and_surface_degraded_coverage, in turn called
         from graph.run_review) relies on this filter to avoid
         double-reporting a failed precheck scanner as both a SUGGESTION/
-        coverage-gap finding and a BLOCKING/deterministic-precheck
+        coverage-gap finding and a BLOCKING/precheck-scanner-failure
         finding (the latter via apply_precheck_scanner_failure_gate)."""
         from argus.helpers import reviewer_only_labels
 
@@ -377,7 +377,7 @@ class TestDegradedCoverageFindings:
         assert any("precheck:zizmor" in d for d in descriptions)
 
     def test_coverage_gap_findings_for_round_drops_precheck_when_gate_fired(self) -> None:
-        """When the gate DID add its own BLOCKING/deterministic-precheck
+        """When the gate DID add its own BLOCKING/precheck-scanner-failure
         finding this round, the same precheck failure must not also get a
         SUGGESTION/coverage-gap finding -- that would double-report it."""
         from argus.helpers import coverage_gap_findings_for_round

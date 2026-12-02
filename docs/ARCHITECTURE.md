@@ -140,6 +140,13 @@ A count over 50 always halts. The check-coverage node halts with
 (the limit of 50 applies to each fan-out separately). Nothing truncates.
 Every halt routes to `END`.
 
+A round the post-graph gates forced to `BLOCKING` while it confirmed no
+finding (a reviewer session or precheck scanner failed) ends as a halt too,
+with `degraded_coverage`. It is stored with a null verdict and zero finding
+counts, like any other halt, and its comment carries the halt header and
+reason. A round that confirmed a finding keeps its `BLOCKING`, and so does a
+bench-configuration change, with its own finding counted.
+
 A human override (`--review-override-sha`, `--review-override-reason`) can
 pass `scope_split` and a budget overrun of up to 50. It is passed in the
 graph config, not the serialized request. A successful run always ends with

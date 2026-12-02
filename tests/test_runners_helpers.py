@@ -417,7 +417,7 @@ class TestApplyPrecheckScannerFailureGate:
         assert len(response.findings) == 1
         finding = response.findings[0]
         assert finding.severity.value == "BLOCKING"
-        assert finding.category == "deterministic-precheck"
+        assert finding.category == "precheck-scanner-failure"
         # Sorted, not insertion order -- deterministic regardless of which
         # scanner's coroutine happened to finish first.
         assert "trivy" in finding.description
@@ -667,7 +667,7 @@ class TestApplyBenchConfigChangeGate:
         # 2. Assert real end-to-end outcome: both gates fired and no spurious coverage-gap
         assert result.verdict == Verdict.BLOCKING
         categories = [f.category for f in result.findings]
-        assert "deterministic-precheck" in categories
+        assert "precheck-scanner-failure" in categories
         assert "argus-self-config" in categories
         assert "coverage-gap" not in categories
 
@@ -709,7 +709,7 @@ class TestApplyPrecheckGateAndSurfaceDegradedCoverage:
     def test_blocking_config_surfaces_gate_finding_without_duplicate_coverage_gap(self) -> None:
         """ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE set and the gate fires:
         the same precheck failure must get exactly the gate's own
-        BLOCKING/deterministic-precheck finding, not also a SUGGESTION/
+        BLOCKING/precheck-scanner-failure finding, not also a SUGGESTION/
         coverage-gap finding for the identical scanner (double-reporting,
         the bug this whole split exists to prevent)."""
         from argus.helpers import apply_precheck_gate_and_surface_degraded_coverage
@@ -725,7 +725,7 @@ class TestApplyPrecheckGateAndSurfaceDegradedCoverage:
         assert failed_labels == [("precheck:zizmor", "scanner did not complete this round")]
         assert response.verdict == Verdict.BLOCKING
         assert len(response.findings) == 1
-        assert response.findings[0].category == "deterministic-precheck"
+        assert response.findings[0].category == "precheck-scanner-failure"
         # The markdown "Degraded coverage" section is still rendered
         # (it's a separate, additive surface from the structured findings).
         assert "⚠ Degraded coverage" in response.review_comment
@@ -788,7 +788,7 @@ class TestApplyPrecheckGateAndSurfaceDegradedCoverage:
         assert failed_labels == [("precheck:trivy", "scanner not installed")]
         assert response.verdict == Verdict.BLOCKING
         assert len(response.findings) == 1
-        assert response.findings[0].category == "deterministic-precheck"
+        assert response.findings[0].category == "precheck-scanner-failure"
 
     def test_mixed_timed_out_reviewer_and_precheck_failure_same_round(self) -> None:
         """Production-realistic mixed shape: a timed-out LLM reviewer

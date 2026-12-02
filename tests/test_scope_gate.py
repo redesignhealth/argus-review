@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +21,15 @@ from argus.graph import (
     _node_scope_gate,
     run_review,
 )
-from argus.models import ReviewRequest, ReviewResponse, RiskLevel, ScopeBehavior, Verdict
+from argus.models import (
+    Finding,
+    ReviewRequest,
+    ReviewResponse,
+    RiskLevel,
+    ScopeBehavior,
+    Severity,
+    Verdict,
+)
 from argus.scope import ScopeAssessment, ScopeUnverified
 
 HEAD = "a" * 40
@@ -397,6 +406,17 @@ def _approve(**over: Any) -> dict[str, Any]:
     ).model_dump()
 
 
+def _blocking(findings: list[Finding]) -> dict[str, Any]:
+    """The response ``_node_precheck_fail`` builds on a verified rule hit."""
+    return ReviewResponse(
+        verdict=Verdict.BLOCKING,
+        risk_level=RiskLevel.HIGH,
+        findings=findings,
+        review_comment="blocked before review",
+        preflight_reason="deterministic precheck fast-fail (verified rule hit, no LLM spend)",
+    ).model_dump()
+
+
 class TestRunReviewHaltAndReceipt:
     async def test_halt_persists_null_verdict_completed_and_skips_gates(self) -> None:
         from argus.scope import halt_response
@@ -498,6 +518,201 @@ class TestRunReviewHaltAndReceipt:
 
     def test_override_is_not_on_the_serialized_request(self) -> None:
         assert not any("override" in f for f in ReviewRequest.model_fields)
+
+
+class TestFailClosedGateHaltsInsteadOfBlocking:
+    """A fail-closed gate that fires on lost coverage, with no confirmed
+    finding behind it, must store a halt (verdict NULL) -- never a BLOCKING
+    row with nothing behind it, which no history reader can tell apart from
+    a reviewed BLOCKING round."""
+
+    async def test_reviewer_failure_round_stores_halt_not_blocking(self) -> None:
+        resp, backend, _ = await _run(
+            {
+                "response": _approve(),
+                "head_sha": HEAD,
+                "findings": [{"system_group": "g1", "failure_reason": "timeout"}],
+            }
+        )
+        assert resp.halt is not None and resp.halt.code == "degraded_coverage"
+        assert "g1" in resp.halt.detail and "timeout" in resp.halt.detail
+        assert resp.verdict is Verdict.BLOCKING  # never reads as APPROVE anywhere
+        assert resp.preflight_reason == "halt: degraded_coverage"
+        assert resp.review_comment.startswith(
+            "## Code Review — Round 1 — Halted (`degraded_coverage`)"
+        )
+        assert "This is a BLOCKING halt" in resp.review_comment
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict is None
+        assert (row.blocking_count, row.suggestion_count) == (0, 0)
+
+    async def test_precheck_scanner_failure_round_stores_halt_not_blocking(self) -> None:
+        from argus.config import clear_cache
+
+        with patch.dict("os.environ", {"ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE": "1"}):
+            clear_cache()
+            resp, backend, _ = await _run(
+                {"response": _approve(), "head_sha": HEAD, "precheck_scanner_failures": ["zizmor"]}
+            )
+        assert resp.halt is not None and "zizmor" in resp.halt.detail
+        assert resp.verdict is Verdict.BLOCKING
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict is None
+        # The gate's own marker finding is not a finding about the code.
+        assert (row.blocking_count, row.suggestion_count) == (0, 0)
+
+    async def test_missing_scanner_without_block_flag_stays_approve(self) -> None:
+        """No gate fired: a never-installed scanner only loses coverage (surfaced
+        in the comment), so the round's own APPROVE verdict must stand."""
+        from argus.config import clear_cache
+
+        with patch.dict("os.environ"):
+            os.environ.pop("ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE", None)
+            clear_cache()
+            resp, backend, _ = await _run(
+                {
+                    "response": _approve(),
+                    "head_sha": HEAD,
+                    "findings": [],
+                    "precheck_missing_scanners": ["semgrep"],
+                    "scope": _scope_dict(),
+                }
+            )
+        assert resp.halt is None
+        assert resp.verdict is Verdict.APPROVE
+        assert "semgrep" in resp.review_comment  # lost coverage stays visible
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "APPROVE"
+
+    async def test_gate_forced_round_with_only_a_suggestion_stays_blocking_not_halt(
+        self,
+    ) -> None:
+        """Deliberate: a halt needs a round that confirmed nothing at all, so a
+        suggestion of its own keeps this a BLOCKING verdict. Pinned because a reader
+        could reasonably expect "no blocking finding" to be the test instead."""
+        from argus.config import clear_cache
+
+        suggestion = Finding(
+            severity=Severity.SUGGESTION, category="style", file="a.py", description="x"
+        )
+        with patch.dict("os.environ", {"ARGUS_PRECHECK_BLOCK_ON_SCANNER_FAILURE": "1"}):
+            clear_cache()
+            resp, backend, _ = await _run(
+                {
+                    "response": _approve(findings=[suggestion]),
+                    "head_sha": HEAD,
+                    "precheck_scanner_failures": ["zizmor"],
+                }
+            )
+            clear_cache()
+        assert resp.halt is None
+        assert resp.verdict is Verdict.BLOCKING
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert (row.blocking_count, row.suggestion_count) == (0, 1)
+
+    async def test_bench_gate_round_keeps_blocking_and_counts_its_finding(self) -> None:
+        resp, backend, _ = await _run(
+            {"response": _approve(), "head_sha": HEAD, "bench_config_changes": [".argus/x"]}
+        )
+        assert resp.halt is None
+        assert resp.verdict is Verdict.BLOCKING
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert row.blocking_count == 1
+
+    async def test_real_finding_round_stays_blocking_and_posts_non_success(self) -> None:
+        """A round that carries a real, non-coverage-gap finding keeps its BLOCKING verdict
+        even while a fail-closed gate fired, and the status the CLI posts for it is not one
+        a branch protection rule would read as passing."""
+        from argus.cli import _post_review
+
+        resp, backend, _ = await _run(
+            {
+                "response": _approve(),
+                "head_sha": HEAD,
+                "findings": [{"system_group": "g1", "failure_reason": "timeout"}],
+                "bench_config_changes": [".argus/x"],
+            }
+        )
+        assert resp.halt is None
+        assert resp.verdict is Verdict.BLOCKING
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert (row.blocking_count, row.suggestion_count) == (1, 0)
+
+        client = MagicMock()
+        client.get_pull_request.return_value = {"head_sha": HEAD}
+        with patch("argus.github_client.GitHubClient.for_writes", return_value=client):
+            _post_review(
+                "org/repo",
+                argparse.Namespace(post=False, commit_status=True, pr=7, sha=None),
+                resp,
+            )
+        sha, state, description = client.set_commit_status.call_args.args[1:4]
+        assert (sha, state) == (HEAD, "failure")
+        assert "BLOCKING" in description
+
+    async def test_confirmed_blocking_finding_keeps_blocking_not_halt(self) -> None:
+        real = Finding(
+            severity=Severity.BLOCKING, category="security", file="a.py", description="x"
+        )
+        resp, backend, _ = await _run(
+            {
+                "response": _approve(findings=[real]),
+                "head_sha": HEAD,
+                "findings": [{"system_group": "g1", "failure_reason": "timeout"}],
+            }
+        )
+        assert resp.halt is None
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert row.blocking_count == 1
+
+    async def test_real_deterministic_precheck_finding_keeps_blocking_not_halt(self) -> None:
+        """A real verified-rule hit (a confirmed code violation, category
+        deterministic-precheck) is not a gate marker: with a reviewer timed out
+        alongside it, the round keeps its BLOCKING verdict and counts the hit."""
+        verified = Finding(
+            severity=Severity.BLOCKING,
+            category="deterministic-precheck",
+            file="a.py",
+            line=3,
+            description="no-hardcoded-secret",
+        )
+        resp, backend, _ = await _run(
+            {
+                "response": _blocking(findings=[verified]),
+                "head_sha": HEAD,
+                "findings": [{"system_group": "g1", "failure_reason": "timeout"}],
+            }
+        )
+        assert resp.halt is None
+        assert resp.verdict is Verdict.BLOCKING
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert (row.blocking_count, row.suggestion_count) == (1, 0)
+
+    async def test_fast_fail_round_counts_its_verified_hit(self) -> None:
+        """A precheck fast-fail round stores BLOCKING with its hit counted, as before."""
+        verified = Finding(
+            severity=Severity.BLOCKING,
+            category="deterministic-precheck",
+            file="a.py",
+            line=3,
+            description="no-hardcoded-secret",
+        )
+        resp, backend, _ = await _run(
+            {
+                "response": _blocking(findings=[verified]),
+                "head_sha": HEAD,
+                "findings": [],
+            }
+        )
+        assert resp.halt is None
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert row.verdict == "BLOCKING"
+        assert (row.blocking_count, row.suggestion_count) == (1, 0)
 
 
 # ---------------------------------------------------------------------------
