@@ -17,6 +17,9 @@ from typing import Any, Literal, get_args
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 
+#: Optional reasoning-effort levels. Lives here (a leaf module) so both ``bench`` and
+#: ``models`` can import it without importing each other.
+ReasoningEffort = Literal["low", "medium", "high"]
 
 FailureReason = Literal["timeout", "worker_crashed", "turn_budget_exhausted"]
 

@@ -12,7 +12,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from argus.bench import ReasoningEffort
+from argus.pipeline_models import ReasoningEffort
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -317,5 +317,5 @@ class ReviewResponse(BaseModel):
         default_factory=dict,
         description="Configured platform/model/effort per leaf reviewer role (bench role name "
         "-> setting), resolved from the bench config when the review finished; empty for lite "
-        "reviews, halted reviews (no reviewer ran) and when the bench cannot be resolved",
+        "reviews, halts raised before dispatch and when the bench cannot be resolved",
     )

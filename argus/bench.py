@@ -117,7 +117,7 @@ from typing import Any, Final, Literal, get_args
 from pydantic import TypeAdapter, ValidationError
 
 from argus.llm import models as model_aliases
-from argus.pipeline_models import SpecialistName
+from argus.pipeline_models import ReasoningEffort, SpecialistName
 from argus.prompts_runtime import known_packaged_prompts
 
 logger = logging.getLogger(__name__)
@@ -126,7 +126,6 @@ _PACKAGE = "argus"
 _DEFAULT_RESOURCE = "bench_default.toml"
 
 Platform = Literal["claude-sdk", "gemini", "openai-responses", "openai-router"]
-ReasoningEffort = Literal["low", "medium", "high"]
 
 #: Platform whose ``model`` is an opaque, caller-chosen id (router model ids
 #: are account-specific), so it bypasses the alias map and the model-family
@@ -486,9 +485,12 @@ def _load_bench_cached(
     # ARGUS_NO_BENCH_OVERRIDES is set. With ``openai-router`` the model is an
     # opaque router model id, used for the bulk reviewers only: the writer and
     # every other role keep their direct-provider models (see argus.llm.models).
+    # A malformed (non-table) [bulk_reviewer] is left alone here: validation below
+    # raises the named error instead of a TypeError.
+    bulk_is_table = isinstance(merged.get("bulk_reviewer"), dict)
     if specialist_platform:
         _validate_platform(specialist_platform, "ARGUS_SPECIALIST_PLATFORM")
-        bulk = merged["bulk_reviewer"]
+        bulk = merged["bulk_reviewer"] if bulk_is_table else {}
         bulk["platform"] = specialist_platform
         if specialist_platform == ROUTER_PLATFORM:
             if not specialist_model:
@@ -503,7 +505,7 @@ def _load_bench_cached(
             bulk["model"] = "claude-default"
         else:
             bulk["model"] = specialist_model or _PLATFORM_DEFAULT_MODEL[specialist_platform]
-    elif specialist_model:
+    elif specialist_model and bulk_is_table:
         merged["bulk_reviewer"]["platform"] = "claude-sdk"
         merged["bulk_reviewer"]["model"] = "claude-default"
 
@@ -511,14 +513,21 @@ def _load_bench_cached(
         merged,
         group_flags=(
             "--specialist-platform/--specialist-model rewrote [bulk_reviewer] to "
-            f"{merged['bulk_reviewer']['platform']}:{merged['bulk_reviewer']['model']}"
+            f"{_group_default_label(merged['bulk_reviewer'])}"
             if specialist_platform or specialist_model
             else None
         ),
     )
-    if specialist_platform or specialist_model:
+    if (specialist_platform or specialist_model) and bulk_is_table:
         _log_roles_differing_from_group_flags(merged)
     return merged
+
+
+def _group_default_label(bulk: Any) -> str:
+    """``platform:model`` of ``[bulk_reviewer]`` for messages; safe on a malformed table."""
+    if not isinstance(bulk, dict):
+        return "<malformed [bulk_reviewer]>"
+    return f"{bulk.get('platform', '?')}:{bulk.get('model', '?')}"
 
 
 def _log_roles_differing_from_group_flags(merged: dict[str, Any]) -> None:
@@ -590,15 +599,21 @@ def _validate_caching(value: Any, where: str) -> None:
         raise ValueError(f"{where}: caching must be one of {sorted(_VALID_CACHING)}, got {value!r}")
 
 
-def _validate_effort(value: Any, platform: Any, where: str) -> None:
+def _validate_effort(value: Any, platform: Any, where: str, *, bulk_role: bool = False) -> None:
+    """``bulk_role``: the table is a ``[roles.<bulk role>]`` one, where ``"none"`` opts out."""
     if not isinstance(value, str) or value not in _VALID_EFFORT:
-        raise ValueError(f"{where}: effort must be one of {sorted(_VALID_EFFORT)}, got {value!r}")
+        allowed = sorted(_VALID_EFFORT) + ([EFFORT_OPT_OUT] if bulk_role else [])
+        raise ValueError(f"{where}: effort must be one of {allowed}, got {value!r}")
     if platform not in EFFORT_PLATFORMS:
+        hint = (
+            f"; remove effort, or if it is inherited from [bulk_reviewer], set "
+            f"effort = {EFFORT_OPT_OUT!r} in this role's table to opt out"
+            if bulk_role
+            else "; remove effort"
+        )
         raise ValueError(
             f"{where}: effort is not supported on platform {platform!r} (supported platforms: "
-            f"{sorted(EFFORT_PLATFORMS)}); remove effort, or if it is inherited from "
-            f"[bulk_reviewer], set effort = {EFFORT_OPT_OUT!r} in that role's "
-            f"[roles.<role>] table to opt out"
+            f"{sorted(EFFORT_PLATFORMS)}){hint}"
         )
 
 
@@ -661,13 +676,30 @@ def _effective_bulk_table(
     return effective
 
 
-def _validate_bulk_role_table(name: str, role_table: dict[str, Any], bulk: dict[str, Any]) -> None:
+def _validate_bulk_role_table(
+    name: str,
+    role_table: dict[str, Any],
+    bulk: dict[str, Any],
+    *,
+    group_flags: str | None = None,
+) -> None:
     """Validate a ``[roles.<bulk role>]`` table and the entry it resolves to.
 
     Unspecified keys inherit from ``[bulk_reviewer]``, so the check runs on the
     effective (inherited + overridden) values, with messages naming the role.
+    ``group_flags`` (set when ``--specialist-*`` rewrote ``[bulk_reviewer]``) is added to
+    platform/model mismatch errors only, since those are the ones the rewrite can cause.
     """
     where = f"[roles.{name}]"
+
+    def mismatch(exc: ValueError) -> ValueError:
+        if group_flags is None:
+            return exc
+        return ValueError(
+            f"{exc} (checked against the final group default: {group_flags}; "
+            f"set platform and model together in {where})"
+        )
+
     if "prompt_name" in role_table:
         raise ValueError(
             f"{where}: prompt_name is not configurable for a bulk reviewer role; "
@@ -682,17 +714,25 @@ def _validate_bulk_role_table(name: str, role_table: dict[str, Any], bulk: dict[
     if "platform" in role_table:
         _validate_platform(role_table["platform"], where)
         if role_table["platform"] != bulk["platform"] and "model" not in role_table:
-            raise ValueError(
-                f"{where}: platform {role_table['platform']!r} differs from the platform "
-                f"inherited from [bulk_reviewer] ({bulk['platform']!r}), so model is required: "
-                f"the inherited model {bulk['model']!r} does not belong to it"
+            raise mismatch(
+                ValueError(
+                    f"{where}: platform {role_table['platform']!r} differs from the platform "
+                    f"inherited from [bulk_reviewer] ({bulk['platform']!r}), so model is "
+                    f"required: the inherited model {bulk['model']!r} does not belong to it"
+                )
             )
     effective = _effective_bulk_table(bulk, role_table)
-    _validate_model_for_platform(effective["platform"], effective["model"], where)
+    try:
+        _validate_model_for_platform(effective["platform"], effective["model"], where)
+    except ValueError as exc:
+        raise mismatch(exc) from exc
     _validate_caching(effective.get("caching", "auto"), where)
-    _validate_model_platform_compatibility(effective["platform"], effective["model"], where)
+    try:
+        _validate_model_platform_compatibility(effective["platform"], effective["model"], where)
+    except ValueError as exc:
+        raise mismatch(exc) from exc
     if "effort" in effective:
-        _validate_effort(effective["effort"], effective["platform"], where)
+        _validate_effort(effective["effort"], effective["platform"], where, bulk_role=True)
 
 
 def _validate_raw_bench(raw: dict[str, Any], *, group_flags: str | None = None) -> None:
@@ -742,15 +782,7 @@ def _validate_raw_bench(raw: dict[str, Any], *, group_flags: str | None = None) 
         if not isinstance(role_table, dict):
             raise ValueError(f"{where} must be a table")
         if name in BULK_ROLE_PROMPTS:
-            try:
-                _validate_bulk_role_table(name, role_table, bulk)
-            except ValueError as exc:
-                if group_flags is None:
-                    raise
-                raise ValueError(
-                    f"{exc} (checked against the final group default: {group_flags}; "
-                    f"set platform and model together in {where})"
-                ) from exc
+            _validate_bulk_role_table(name, role_table, bulk, group_flags=group_flags)
             continue
         unknown_role_keys = set(role_table) - _ROLE_KEYS
         if unknown_role_keys:

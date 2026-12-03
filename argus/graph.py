@@ -3698,8 +3698,14 @@ def _looks_like_missing_schema_object(exc: Exception) -> bool:
 # ---------------------------------------------------------------------------
 
 
+#: Halts raised before any reviewer is dispatched.
+_PRE_DISPATCH_HALT_CODES: frozenset[str] = frozenset(
+    {"scope_split", "scope_unverified", "dispatch_budget_exceeded"}
+)
+
+
 def _bulk_reviewer_model_label() -> str | None:
-    """Stored ``subagent_model``: the model the bulk reviewers actually ran on.
+    """Stored ``subagent_model``: the model the bulk reviewers are configured to use.
 
     Resolved from the ``[bulk_reviewer]`` group default, NOT from any one role: when a
     ``[roles.<bulk role>]`` table gives a role its own model, that role is reported in
@@ -3719,7 +3725,13 @@ def _bulk_reviewer_model_label() -> str | None:
         if bulk["platform"] == bench.ROUTER_PLATFORM:
             return f"{bulk['platform']}:{bulk['model']}"
         return resolve_model_alias(bulk["model"])
-    except (ValueError, KeyError, OSError):  # bench/config/alias resolution failures
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+    ):  # bench/config/alias failures
         logger.warning(
             "Could not resolve the bulk reviewer model for the review record", exc_info=True
         )
@@ -3749,7 +3761,13 @@ def _reviewer_models_map() -> dict[str, ReviewerModel]:
             )
             out[role] = ReviewerModel(platform=entry.platform, model=model, effort=entry.effort)
         return out
-    except (ValueError, KeyError, OSError):  # bench/config/alias resolution failures
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+    ):  # bench/config/alias failures
         logger.warning("Could not resolve the per-role reviewer models", exc_info=True)
         return {}
 
@@ -3931,10 +3949,13 @@ async def run_review(
     elapsed = time.monotonic() - pipeline_start
     is_lite = result.get("is_lite", False)
     reviewer_version = "v3-lite" if is_lite else "v3"
-    # Lite reviews and halts (nothing dispatched) report no reviewer models.
-    response.reviewer_models = (
-        {} if is_lite or response.halt is not None else _reviewer_models_map()
+    # Lite reviews and halts raised before dispatch report no reviewer models. Halts
+    # raised after the fan-out (gap_fill_cap_exceeded; degraded_coverage is assigned
+    # below) did run reviewers, so they still report the configured map.
+    halted_before_dispatch = (
+        response.halt is not None and response.halt.code in _PRE_DISPATCH_HALT_CODES
     )
+    response.reviewer_models = {} if is_lite or halted_before_dispatch else _reviewer_models_map()
 
     # stage_costs is the single source of truth for cost -- do not also sum
     # the per-component costs that fed it (that would double-count).

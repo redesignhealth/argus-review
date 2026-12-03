@@ -77,7 +77,7 @@ def test_without_role_tables_every_bulk_role_equals_the_group_default() -> None:
 def test_role_table_changes_only_that_role() -> None:
     _repo_local('[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-opus"\n')
     sec = bench.resolve("specialist-security")
-    assert (sec.platform, sec.model) == ("claude-sdk", "claude-opus")  # platform inferred
+    assert (sec.platform, sec.model) == ("claude-sdk", "claude-opus")  # platform given explicitly
     assert sec.prompt_name == "pr-review-specialist-security"  # built-in prompt kept
     for role in BULK_ROLES:
         if role != "specialist-security":
@@ -155,6 +155,45 @@ def test_group_flag_sets_bulk_default_and_per_role_table_still_wins(
     assert len(info) == 1
     assert "specialist-security=claude-sdk:claude-opus" in info[0]
     assert "specialist-sql" not in info[0]
+
+
+def test_group_flag_info_log_names_group_default_and_differing_roles(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _repo_local(
+        '[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-opus"\n\n'
+        '[roles.specialist-sql]\nplatform = "openai-responses"\nmodel = "gpt-mini"\n'
+    )
+    s = _settings(ARGUS_SPECIALIST_PLATFORM="openai-responses", ARGUS_SPECIALIST_MODEL="gpt-mini")
+    with caplog.at_level(logging.INFO, logger="argus.bench"):
+        bench.load_bench(settings=s)
+    info = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert len(info) == 1
+    assert "group default to openai-responses:gpt-mini" in info[0]
+    assert info[0].endswith("specialist-security=claude-sdk:claude-opus")
+    assert "specialist-sql" not in info[0]  # same as the group default: not listed
+
+
+def test_group_flag_suffix_only_on_platform_model_mismatch() -> None:
+    s = _settings(ARGUS_SPECIALIST_MODEL="claude-x")
+    _repo_local("[roles.specialist-sql]\nbogus = 1\n")
+    with pytest.raises(ValueError, match="Unknown key") as exc:
+        bench.resolve("specialist-sql", settings=s)
+    assert "checked against the final group default" not in str(exc.value)
+    _repo_local('[roles.specialist-sql]\ncaching = "maybe"\n')
+    with pytest.raises(ValueError) as exc2:
+        bench.resolve("specialist-sql", settings=s)
+    assert "checked against the final group default" not in str(exc2.value)
+
+
+def test_malformed_bulk_reviewer_with_group_flags_raises_the_named_error() -> None:
+    _repo_local('bulk_reviewer = "oops"\n')
+    for s in (
+        _settings(ARGUS_SPECIALIST_MODEL="claude-x"),
+        _settings(ARGUS_SPECIALIST_PLATFORM="gemini"),
+    ):
+        with pytest.raises(ValueError, match=r"\[bulk_reviewer\] must be a table"):
+            bench.load_bench(settings=s)
 
 
 def test_group_flag_without_role_tables_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
@@ -309,6 +348,46 @@ def test_effort_rejected_on_gemini_and_for_bad_values() -> None:
     _repo_local('[bulk_reviewer]\nplatform = "claude-sdk"\nmodel = "claude-mini"\neffort = "max"\n')
     with pytest.raises(ValueError, match="effort must be one of"):
         bench.load_bench()
+
+
+def test_effort_none_is_rejected_on_bulk_reviewer_and_non_bulk_roles() -> None:
+    _repo_local(
+        '[bulk_reviewer]\nplatform = "claude-sdk"\nmodel = "claude-mini"\neffort = "none"\n'
+    )
+    with pytest.raises(ValueError, match=r"\[bulk_reviewer\]: effort must be one of") as exc:
+        bench.load_bench()
+    assert "none" not in str(exc.value).split("got")[0]
+    _repo_local(
+        '[roles.cross-cutting]\nplatform = "claude-sdk"\nmodel = "claude-mini"\neffort = "none"\n'
+    )
+    with pytest.raises(ValueError, match=r"\[roles\.cross-cutting\]: effort must be one of"):
+        bench.load_bench()
+
+
+def test_effort_none_role_opt_out_works_with_group_flags() -> None:
+    _repo_local(
+        '[bulk_reviewer]\nplatform = "claude-sdk"\nmodel = "claude-mini"\neffort = "low"\n\n'
+        '[roles.specialist-sql]\neffort = "none"\n'
+    )
+    s = _settings(ARGUS_SPECIALIST_PLATFORM="gemini")  # group moves to gemini (no effort support)
+    # the bulk default still carries effort from the file, so gemini rejects it ...
+    with pytest.raises(ValueError, match=r"\[bulk_reviewer\]: effort is not supported"):
+        bench.load_bench(settings=s)
+    # ... while a role-level opt-out resolves cleanly under claude-sdk flags.
+    s2 = _settings(ARGUS_SPECIALIST_PLATFORM="claude-sdk")
+    assert bench.resolve("specialist-sql", settings=s2).effort is None
+    assert bench.resolve("specialist-infra", settings=s2).effort == "low"
+
+
+def test_effort_error_hint_mentions_none_only_for_bulk_role_tables() -> None:
+    _repo_local('[roles.specialist-infra]\neffort = "low"\n')
+    with pytest.raises(ValueError) as bulk_exc:
+        bench.load_bench()
+    assert "opt out" in str(bulk_exc.value)
+    _repo_local('[bulk_reviewer]\neffort = "high"\n')
+    with pytest.raises(ValueError) as group_exc:
+        bench.load_bench()
+    assert "opt out" not in str(group_exc.value)
 
 
 def test_inherited_effort_is_rejected_when_a_role_moves_to_gemini() -> None:
@@ -536,6 +615,20 @@ def test_reviewer_models_map_is_empty_when_bench_cannot_resolve(
     )
 
 
+def test_reviewer_models_map_tolerates_malformed_config_shape(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    for exc in (TypeError("x"), AttributeError("x")):
+        with (
+            patch("argus.bench.resolved_roles", side_effect=exc),
+            patch("argus.bench.load_bench", side_effect=exc),
+            patch("argus.graph.get_settings", return_value=_settings()),
+            caplog.at_level(logging.WARNING),
+        ):
+            assert graph._reviewer_models_map() == {}
+            assert graph._bulk_reviewer_model_label() is None
+
+
 def test_reviewer_models_map_follows_the_specialist_environment_variables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -565,6 +658,51 @@ async def test_halted_round_reports_no_reviewer_models() -> None:
     assert row.result_json["halt"]["code"] == "scope_split"
     assert row.result_json["reviewer_models"] == {}
     assert row.subagent_model == resolve_alias("gemini-mini")
+
+
+@pytest.mark.parametrize("code", ["scope_unverified", "dispatch_budget_exceeded"])
+async def test_every_pre_dispatch_halt_reports_no_reviewer_models(code: str) -> None:
+    from argus.scope import halt_response
+    from tests.run_review_helpers import HEAD, _run
+
+    halted = halt_response(code, "d", HEAD).model_dump()  # type: ignore[arg-type]
+    with patch("argus.graph.get_settings", return_value=_settings()):
+        resp, _, _ = await _run({"response": halted, "head_sha": HEAD, "findings": []})
+    assert resp.halt is not None and resp.halt.code == code
+    assert resp.reviewer_models == {}
+
+
+async def test_gap_fill_cap_halt_still_reports_reviewer_models() -> None:
+    """Raised after the fan-out, so reviewers ran and the configured map is reported."""
+    from argus.scope import halt_response
+    from tests.run_review_helpers import HEAD, _run, _scope_dict
+
+    halted = halt_response("gap_fill_cap_exceeded", "too many gaps", HEAD).model_dump()
+    with patch("argus.graph.get_settings", return_value=_settings()):
+        resp, backend, _ = await _run(
+            {"response": halted, "head_sha": HEAD, "findings": [], "scope": _scope_dict()}
+        )
+    assert resp.halt is not None and resp.halt.code == "gap_fill_cap_exceeded"
+    assert set(resp.reviewer_models) == set(bench.resolved_roles(settings=_settings()))
+    stored = backend.upsert_completed_row.call_args.kwargs["row"].result_json
+    assert stored["reviewer_models"]
+
+
+async def test_degraded_coverage_halt_still_reports_reviewer_models() -> None:
+    """Assigned after the map is resolved, so the map is present."""
+    from argus.models import ReviewResponse, RiskLevel, Verdict
+    from tests.run_review_helpers import HEAD, _run, _scope_dict
+
+    blocking = ReviewResponse(
+        verdict=Verdict.BLOCKING, risk_level=RiskLevel.HIGH, review_comment="x"
+    ).model_dump()
+    failed = [{"system_group": "specialist-sql", "findings": [], "failure_reason": "timeout"}]
+    with patch("argus.graph.get_settings", return_value=_settings()):
+        resp, _, _ = await _run(
+            {"response": blocking, "head_sha": HEAD, "findings": failed, "scope": _scope_dict()}
+        )
+    assert resp.halt is not None and resp.halt.code == "degraded_coverage"
+    assert set(resp.reviewer_models) == set(bench.resolved_roles(settings=_settings()))
 
 
 async def test_full_review_populates_reviewer_models_from_the_bench() -> None:

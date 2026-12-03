@@ -79,7 +79,7 @@ Valid `platform` values are exactly:
 - `"openai-responses"`
 - `"openai-router"`
 
-Valid `effort` values are `"low"`, `"medium"` and `"high"`; see [Reasoning effort](#reasoning-effort).
+Valid `effort` values are `"low"`, `"medium"` and `"high"`, plus `"none"` in a `[roles.<bulk role>]` table only (it drops an `effort` inherited from `[bulk_reviewer]`); see [Reasoning effort](#reasoning-effort).
 
 Valid `caching` values are `"auto"` (the default), `"on"`, and `"off"`. However, how caching is handled depends on the platform runner:
 
@@ -171,7 +171,7 @@ interacts with per-role tables), and takes `claude-sdk`, `gemini`, `openai-respo
 forces `claude-sdk`). With it, `--specialist-model` names the model for the bulk
 reviewers only: the writer, planner, coverage check, cross-cutting reviewer,
 validators and lite-review path keep their direct-provider models. The stored
-`subagent_model` records the model the bulk reviewers ran on
+`subagent_model` records the model the bulk reviewers are configured to use
 (`openai-router:<model id>` for a router; see [What a run reports](#what-a-run-reports)).
 
 The router must support tool (function) calling in the Responses format.
@@ -309,7 +309,8 @@ A table in a lower file layer is not erased by a higher layer's
 ### Reasoning effort
 
 `effort` (`"low"`, `"medium"` or `"high"`) is optional in `[bulk_reviewer]` and
-in every role table. Absent means today's behaviour exactly: nothing extra is
+in every role table; a `[roles.<bulk role>]` table also accepts `"none"` to opt out
+of an inherited value (`[bulk_reviewer]` and other role tables reject it). Absent means today's behaviour exactly: nothing extra is
 sent to the provider. Where it is set:
 
 | Platform | What Argus sends |
@@ -327,7 +328,7 @@ of the inherited value, or set it on the roles that want it instead.
 
 - `subagent_model` (stored with the round) is unchanged and stays the
   `[bulk_reviewer]` group default, so it is the model the roles without their own
-  table ran on.
+  table are configured to use.
 - The result JSON (`-o review.json`, and the stored `result_json`) has a new
   `reviewer_models` map from bench role name to what that role is configured to
   run on (resolved from the bench config when the review finishes):
@@ -342,7 +343,8 @@ of the inherited value, or set it on the roles that want it instead.
   It lists every leaf role (bulk roles and `cross-cutting`, `blocking-validator`,
   `feedback-verifier`). `model` is the concrete model id; a router model id is
   reported as given, with `platform` set to `openai-router`. The map is empty for
-  lite reviews (they do not use the bench), for halted reviews (no reviewer ran)
-  and if the bench config cannot be resolved (a warning is logged).
+  lite reviews (they do not use the bench), for reviews halted before dispatch (a
+  halt after the reviewers ran still reports it) and if the bench config cannot
+  be resolved (a warning is logged).
 - Per-stage cost and the per-agent run records already carry the model each
   session actually used, so cost attribution is per role.

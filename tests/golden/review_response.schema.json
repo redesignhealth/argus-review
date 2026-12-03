@@ -517,7 +517,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/ReviewerModel"
       },
-      "description": "Configured platform/model/effort per leaf reviewer role (bench role name -> setting), resolved from the bench config when the review finished; empty for lite reviews, halted reviews (no reviewer ran) and when the bench cannot be resolved",
+      "description": "Configured platform/model/effort per leaf reviewer role (bench role name -> setting), resolved from the bench config when the review finished; empty for lite reviews, halts raised before dispatch and when the bench cannot be resolved",
       "title": "Reviewer Models",
       "type": "object"
     },
