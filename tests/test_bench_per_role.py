@@ -75,7 +75,7 @@ def test_without_role_tables_every_bulk_role_equals_the_group_default() -> None:
 
 
 def test_role_table_changes_only_that_role() -> None:
-    _repo_local('[roles.specialist-security]\nmodel = "claude-opus"\n')
+    _repo_local('[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-opus"\n')
     sec = bench.resolve("specialist-security")
     assert (sec.platform, sec.model) == ("claude-sdk", "claude-opus")  # platform inferred
     assert sec.prompt_name == "pr-review-specialist-security"  # built-in prompt kept
@@ -102,8 +102,8 @@ def test_unspecified_keys_inherit_from_bulk_reviewer() -> None:
 
 def test_system_generalist_and_tests_and_docs_accept_tables() -> None:
     _repo_local(
-        '[roles.system-generalist]\nmodel = "claude-mini"\n\n'
-        '[roles.tests-and-docs]\nmodel = "gpt-mini"\n'
+        '[roles.system-generalist]\nplatform = "claude-sdk"\nmodel = "claude-mini"\n\n'
+        '[roles.tests-and-docs]\nplatform = "openai-responses"\nmodel = "gpt-mini"\n'
     )
     assert bench.resolve("system-generalist").platform == "claude-sdk"
     assert bench.resolve("tests-and-docs").platform == "openai-responses"
@@ -123,13 +123,14 @@ def test_layers_merge_per_role_key_with_bench_file_winning(
 ) -> None:
     _write(
         tmp_path / "xdg" / "argus" / "bench.toml",
-        '[roles.specialist-security]\nmodel = "claude-mini"\ncaching = "off"\n',
+        '[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-mini"\ncaching = "off"\n',
     )
-    _repo_local('[roles.specialist-security]\nmodel = "claude-opus"\n')
+    _repo_local('[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-opus"\n')
     e = bench.resolve("specialist-security")
     assert (e.model, e.caching) == ("claude-opus", "off")  # repo-local beats user-global per key
     explicit = _write(
-        tmp_path / "explicit.toml", '[roles.specialist-security]\nmodel = "claude-default"\n'
+        tmp_path / "explicit.toml",
+        '[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-default"\n',
     )
     monkeypatch.setenv("ARGUS_BENCH_FILE", str(explicit))
     bench.clear_cache()
@@ -165,7 +166,9 @@ def test_group_flag_without_role_tables_logs_nothing(caplog: pytest.LogCaptureFi
 
 
 def test_group_flag_applies_to_every_bulk_role_when_overrides_disabled() -> None:
-    _repo_local('[roles.specialist-security]\nmodel = "claude-opus"\n')  # ignored
+    _repo_local(
+        '[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-opus"\n'
+    )  # ignored
     s = _settings(
         ARGUS_NO_BENCH_OVERRIDES=True,
         ARGUS_SPECIALIST_PLATFORM="openai-router",
@@ -176,10 +179,51 @@ def test_group_flag_applies_to_every_bulk_role_when_overrides_disabled() -> None
         assert (e.platform, e.model) == ("openai-router", "router-model")
 
 
-def test_role_table_inheriting_platform_is_revalidated_against_the_flag() -> None:
-    _repo_local('[roles.specialist-sql]\nmodel = "gemini-mini"\n')  # platform inferred: gemini
+def test_model_only_role_table_inherits_the_group_platform_never_infers() -> None:
+    _repo_local(
+        '[bulk_reviewer]\nplatform = "openai-router"\nmodel = "vendor/base"\n\n'
+        '[roles.specialist-sql]\nmodel = "gpt-oss-120b"\n'  # a gpt-* id would infer openai-responses
+    )
+    e = bench.resolve("specialist-sql")
+    assert (e.platform, e.model) == ("openai-router", "gpt-oss-120b")
+    assert bench.resolve("specialist-infra").model == "vendor/base"
+
+
+def test_model_only_role_table_with_incompatible_group_platform_fails_naming_the_role() -> None:
+    _repo_local('[roles.specialist-sql]\nmodel = "claude-mini"\n')  # group default is gemini
+    with pytest.raises(ValueError, match=r"\[roles\.specialist-sql\]: model 'claude-mini' is not"):
+        bench.load_bench()
+
+
+def test_individual_role_tables_still_infer_the_platform() -> None:
+    assert (
+        bench._infer_platforms_for_overlay({"roles": {"cross-cutting": {"model": "claude-mini"}}})[
+            "roles"
+        ]["cross-cutting"]["platform"]
+        == "claude-sdk"
+    )
+    out = bench._infer_platforms_for_overlay(
+        {"roles": {"specialist-sql": {"model": "claude-mini"}}}
+    )
+    assert "platform" not in out["roles"]["specialist-sql"]
+
+
+def test_platform_only_role_table_is_validated_against_the_flag_rewritten_group() -> None:
+    _repo_local('[roles.specialist-sql]\nplatform = "gemini"\n')  # fine against the gemini default
+    assert bench.resolve("specialist-sql").platform == "gemini"
+    s = _settings(ARGUS_SPECIALIST_MODEL="claude-x")  # group becomes claude-sdk:claude-default
+    with pytest.raises(ValueError) as exc:
+        bench.resolve("specialist-sql", settings=s)
+    msg = str(exc.value)
+    assert "[roles.specialist-sql]" in msg and "model is required" in msg
+    assert "--specialist-platform/--specialist-model rewrote [bulk_reviewer] to claude-sdk" in msg
+
+
+def test_model_only_role_table_is_validated_against_the_flag_rewritten_group() -> None:
+    _repo_local('[roles.specialist-sql]\nmodel = "gemini-mini"\n')
     s = _settings(ARGUS_SPECIALIST_MODEL="claude-x")
-    assert bench.resolve("specialist-sql", settings=s).platform == "gemini"
+    with pytest.raises(ValueError, match=r"\[roles\.specialist-sql\]: model 'gemini-mini' is not"):
+        bench.resolve("specialist-sql", settings=s)
 
 
 # --- validation (errors name the role) --------------------------------------------
@@ -276,6 +320,27 @@ def test_inherited_effort_is_rejected_when_a_role_moves_to_gemini() -> None:
         bench.load_bench()
 
 
+def test_role_can_opt_out_of_an_inherited_effort_with_none() -> None:
+    _repo_local(
+        '[bulk_reviewer]\nplatform = "claude-sdk"\nmodel = "claude-mini"\neffort = "low"\n\n'
+        '[roles.specialist-sql]\nplatform = "gemini"\nmodel = "gemini-mini"\neffort = "none"\n\n'
+        '[roles.specialist-infra]\neffort = "none"\n'
+    )
+    assert bench.resolve("specialist-sql").effort is None
+    assert bench.resolve("specialist-sql").platform == "gemini"
+    assert bench.resolve("specialist-infra").effort is None
+    assert bench.resolve("specialist-security").effort == "low"
+
+
+def test_inherited_effort_error_names_the_opt_out() -> None:
+    _repo_local(
+        '[bulk_reviewer]\nplatform = "claude-sdk"\nmodel = "claude-mini"\neffort = "low"\n\n'
+        '[roles.specialist-sql]\nplatform = "gemini"\nmodel = "gemini-mini"\n'
+    )
+    with pytest.raises(ValueError, match=r"effort = \'none\'"):
+        bench.load_bench()
+
+
 # --- which runner and model each role actually uses ---------------------------------
 
 
@@ -298,7 +363,9 @@ def _fake_session(model: str) -> MagicMock:
 
 @pytest.mark.asyncio
 async def test_per_role_table_changes_runner_and_model_for_that_role_only() -> None:
-    _repo_local('[roles.specialist-security]\nmodel = "claude-opus"\neffort = "high"\n')
+    _repo_local(
+        '[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-opus"\neffort = "high"\n'
+    )
     group = SystemGroup(name="backend", files=["src/app.py"], conventions="", review_focus="")
     diff = "diff --git a/src/app.py b/src/app.py\n@@ -1 +1 @@\n-a\n+b\n"
     settings = MagicMock(CONTEXT7_API_KEY=None)
@@ -433,7 +500,7 @@ async def test_openai_runner_sends_reasoning_effort_only_when_set(
 
 def test_reviewer_models_map_reports_each_role_truthfully() -> None:
     _repo_local(
-        '[roles.specialist-security]\nmodel = "claude-opus"\neffort = "high"\n\n'
+        '[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-opus"\neffort = "high"\n\n'
         '[roles.specialist-sql]\nplatform = "openai-router"\nmodel = "vendor/model"\n'
     )
     with patch("argus.graph.get_settings", return_value=_settings()):
@@ -453,7 +520,7 @@ def test_reviewer_models_map_reports_each_role_truthfully() -> None:
 
 
 def test_subagent_model_stays_the_bulk_default_when_a_role_differs() -> None:
-    _repo_local('[roles.system-generalist]\nmodel = "claude-opus"\n')
+    _repo_local('[roles.system-generalist]\nplatform = "claude-sdk"\nmodel = "claude-opus"\n')
     with patch("argus.graph.get_settings", return_value=_settings()):
         assert graph._bulk_reviewer_model_label() == resolve_alias("gemini-mini")
 
@@ -464,29 +531,65 @@ def test_reviewer_models_map_is_empty_when_bench_cannot_resolve(
     s = _settings(ARGUS_SPECIALIST_PLATFORM="openai-router")  # router without a model id
     with patch("argus.graph.get_settings", return_value=s), caplog.at_level(logging.WARNING):
         assert graph._reviewer_models_map() == {}
+    assert any(
+        "Could not resolve the per-role reviewer models" in r.message for r in caplog.records
+    )
+
+
+def test_reviewer_models_map_follows_the_specialist_environment_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ARGUS_SPECIALIST_PLATFORM", "openai-router")
+    monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "vendor/router-model")
+    clear_settings_cache()
+    bench.clear_cache()
+    m = graph._reviewer_models_map()  # real settings, read from the environment
+    for role in ("specialist-infra", "system-generalist", "tests-and-docs"):
+        assert (m[role].platform, m[role].model) == ("openai-router", "vendor/router-model")
+    assert m["cross-cutting"].platform != "openai-router"
 
 
 # --- halted and lite paths carry the field -------------------------------------------
 
 
-async def test_halted_round_serialises_with_reviewer_models() -> None:
+async def test_halted_round_reports_no_reviewer_models() -> None:
     from argus.scope import halt_response
-    from tests.test_scope_gate import HEAD, _run
+    from tests.run_review_helpers import HEAD, _run
 
     halted = halt_response("scope_split", "two behaviors", HEAD).model_dump()
     with patch("argus.graph.get_settings", return_value=_settings()):
         resp, backend, _ = await _run({"response": halted, "head_sha": HEAD, "findings": []})
     assert resp.halt is not None
-    assert set(resp.reviewer_models) == set(bench.resolved_roles(settings=_settings()))
+    assert resp.reviewer_models == {}  # nothing was dispatched
     row = backend.upsert_completed_row.call_args.kwargs["row"]
     assert row.result_json["halt"]["code"] == "scope_split"
-    assert set(row.result_json["reviewer_models"]) == set(resp.reviewer_models)
+    assert row.result_json["reviewer_models"] == {}
     assert row.subagent_model == resolve_alias("gemini-mini")
+
+
+async def test_full_review_populates_reviewer_models_from_the_bench() -> None:
+    from argus.models import ReviewResponse, RiskLevel, Verdict
+    from tests.run_review_helpers import HEAD, _run, _scope_dict
+
+    _repo_local(
+        '[roles.specialist-security]\nplatform = "claude-sdk"\nmodel = "claude-opus"\neffort = "high"\n'
+    )
+    full = ReviewResponse(
+        verdict=Verdict.APPROVE, risk_level=RiskLevel.LOW, review_comment="ok"
+    ).model_dump()
+    with patch("argus.graph.get_settings", return_value=_settings()):
+        resp, backend, _ = await _run(
+            {"response": full, "head_sha": HEAD, "findings": [], "scope": _scope_dict()}
+        )
+    assert set(resp.reviewer_models) == set(bench.resolved_roles(settings=_settings()))
+    assert resp.reviewer_models["specialist-security"].effort == "high"
+    stored = backend.upsert_completed_row.call_args.kwargs["row"].result_json["reviewer_models"]
+    assert stored["specialist-security"]["platform"] == "claude-sdk"
 
 
 async def test_lite_round_reports_an_empty_reviewer_models_map() -> None:
     from argus.models import ReviewResponse, RiskLevel, Verdict
-    from tests.test_scope_gate import HEAD, _run, _scope_dict
+    from tests.run_review_helpers import HEAD, _run, _scope_dict
 
     lite = ReviewResponse(
         verdict=Verdict.APPROVE, risk_level=RiskLevel.LOW, review_comment="ok", lite_mode=True

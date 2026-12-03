@@ -239,9 +239,15 @@ The existing checks apply to the effective values of each role (platform/model
 family compatibility, router model id shape, `effort` support), and every error
 names the role (`[roles.specialist-sql]: ...`). If a role names a `platform`
 different from the one it inherits, it must also name a `model`, because the
-inherited model would not belong to the new platform. As with `[bulk_reviewer]`,
-a model-only table infers the platform from the model family (`claude-*`,
-`gemini-*`, `gpt-*`); for `openai-router`, always set `platform` explicitly.
+inherited model would not belong to the new platform. Unlike
+`[bulk_reviewer]`, a role table that sets only `model` never infers the platform
+from the model family: it inherits the platform from `[bulk_reviewer]` (router
+model ids are opaque, so inference could silently move a role off the router).
+To change provider for a role, set `platform` and `model` together.
+
+A role cannot clear an inherited key by omitting it. To opt a role out of an
+`effort` set in `[bulk_reviewer]` (for example to run it on `gemini`, which does
+not support `effort`), set `effort = "none"` in the role table.
 
 Worked example, `.argus/bench.toml`:
 
@@ -262,7 +268,7 @@ effort   = "high"
 platform = "claude-sdk"
 model    = "claude-default"
 
-# A different provider for one topic, with its own caching setting.
+# A different provider for one topic, with its own effort.
 [roles.specialist-sql]
 platform = "openai-responses"
 model    = "gpt-mini"
@@ -314,7 +320,8 @@ sent to the provider. Where it is set:
 
 Whether a model honours the setting is up to the model: pick a reasoning-capable
 model. `effort` that a role would inherit from `[bulk_reviewer]` while moving to
-`gemini` is rejected too; set it on the roles that want it instead.
+`gemini` is rejected too; set `effort = "none"` in that role's table to opt out
+of the inherited value, or set it on the roles that want it instead.
 
 ### What a run reports
 
@@ -322,7 +329,8 @@ model. `effort` that a role would inherit from `[bulk_reviewer]` while moving to
   `[bulk_reviewer]` group default, so it is the model the roles without their own
   table ran on.
 - The result JSON (`-o review.json`, and the stored `result_json`) has a new
-  `reviewer_models` map from bench role name to what that role ran on:
+  `reviewer_models` map from bench role name to what that role is configured to
+  run on (resolved from the bench config when the review finishes):
 
   ```json
   "reviewer_models": {
@@ -333,7 +341,8 @@ model. `effort` that a role would inherit from `[bulk_reviewer]` while moving to
 
   It lists every leaf role (bulk roles and `cross-cutting`, `blocking-validator`,
   `feedback-verifier`). `model` is the concrete model id; a router model id is
-  reported as given, with `platform` set to `openai-router`. Lite reviews do not
-  use the bench and report an empty map.
+  reported as given, with `platform` set to `openai-router`. The map is empty for
+  lite reviews (they do not use the bench), for halted reviews (no reviewer ran)
+  and if the bench config cannot be resolved (a warning is logged).
 - Per-stage cost and the per-agent run records already carry the model each
   session actually used, so cost attribution is per role.
