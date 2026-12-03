@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from argus import bench
-from argus.bench import ReasoningEffort
+from argus.pipeline_models import ReasoningEffort
 from argus.llm.models import ALIAS_MAP, CLAUDE_DEFAULT, CLAUDE_OPUS
 from claude_agent_sdk import (
     AssistantMessage,
