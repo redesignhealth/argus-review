@@ -232,6 +232,7 @@ def pydantic_to_response_format(
     name: str | None = None,
     strict: bool = True,
     exclude: set[str] | None = None,
+    exclude_defs: set[str] | None = None,
 ) -> dict[str, Any]:
     """Convert any Pydantic model to OpenAI Responses API JSON schema format.
 
@@ -245,6 +246,9 @@ def pydantic_to_response_format(
         exclude: Top-level fields to drop from the schema (e.g. free-form
             dicts, which strict mode cannot express); they take their
             model defaults on validation.
+        exclude_defs: ``$defs`` entries to drop too, for models only the excluded
+            fields referenced, so the schema is exactly what it was before those
+            fields existed.
 
     Returns:
         Dict suitable for OpenAI Responses API's text.format parameter.
@@ -253,6 +257,8 @@ def pydantic_to_response_format(
     schema = model.model_json_schema()
     for field in exclude or ():
         schema["properties"].pop(field, None)
+    for def_name in exclude_defs or ():
+        schema.get("$defs", {}).pop(def_name, None)
 
     if strict:
         schema = make_schema_strict(schema)

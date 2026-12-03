@@ -197,7 +197,25 @@ _MAX_GROUP_FILES = 8
 # ReviewResponse fields the writer/lite-review OpenAI extraction call must
 # never be asked to produce: free-form dicts (not expressible in OpenAI
 # strict-mode schemas) and flags/data the pipeline sets itself, never the LLM.
-_PIPELINE_ONLY_RESPONSE_FIELDS = frozenset({"stage_costs", "stage_seconds", "scope", "halt"})
+_PIPELINE_ONLY_RESPONSE_FIELDS = frozenset(
+    {"stage_costs", "stage_seconds", "scope", "halt", "reviewer_models"}
+)
+# ``$defs`` referenced only by those excluded fields (kept out so the schema sent to the
+# provider stays identical to what it was before the field existed).
+_PIPELINE_ONLY_RESPONSE_DEFS = frozenset({"ReviewerModel"})
+
+
+def _review_response_format() -> dict[str, Any]:
+    """The strict structured-output schema the writer and lite-review extraction send."""
+    from argus.llm.output_models import pydantic_to_response_format
+
+    return pydantic_to_response_format(
+        ReviewResponse,
+        "review_response",
+        exclude=set(_PIPELINE_ONLY_RESPONSE_FIELDS),
+        exclude_defs=set(_PIPELINE_ONLY_RESPONSE_DEFS),
+    )
+
 
 # LangGraph max_concurrency cap passed to graph.ainvoke. Limits how many
 # reviewer nodes run concurrently so the connection pool and Claude API
@@ -1456,7 +1474,6 @@ async def write_review(
     parses it into the structured schema.
     """
     from argus.openai_client import OpenAIClientSync
-    from argus.llm.output_models import pydantic_to_response_format
 
     settings = get_settings()
     prompt = await fetch_prompt("pr-review-writer")
@@ -1477,9 +1494,7 @@ async def write_review(
     # Phase 2: GPT-5.4-mini extracts structured ReviewResponse
     def _extract() -> ReviewResponse:
         oai = OpenAIClientSync(api_key=settings.OPENAI_API_KEY)
-        response_format = pydantic_to_response_format(
-            ReviewResponse, "review_response", exclude=_PIPELINE_ONLY_RESPONSE_FIELDS
-        )
+        response_format = _review_response_format()
         extraction_prompt = (
             "Extract the structured review response from the following code review text. "
             "Parse out ALL fields: verdict, risk_level, findings, prior_feedback, "
@@ -1563,7 +1578,6 @@ async def run_lite_review(
     graph, no specialists.
     """
     from argus.openai_client import OpenAIClientSync
-    from argus.llm.output_models import pydantic_to_response_format
 
     settings = get_settings()
     prompt = await fetch_prompt("pr-review-lite")
@@ -1586,9 +1600,7 @@ async def run_lite_review(
 
     def _extract() -> ReviewResponse:
         oai = OpenAIClientSync(api_key=settings.OPENAI_API_KEY)
-        response_format = pydantic_to_response_format(
-            ReviewResponse, "review_response", exclude=_PIPELINE_ONLY_RESPONSE_FIELDS
-        )
+        response_format = _review_response_format()
         extraction_prompt = (
             "Extract the structured review response from the following lite code review text. "
             "Parse out: verdict, risk_level, review_comment (the full markdown text as-is), "

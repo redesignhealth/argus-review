@@ -464,3 +464,41 @@ def test_reviewer_models_map_is_empty_when_bench_cannot_resolve(
     s = _settings(ARGUS_SPECIALIST_PLATFORM="openai-router")  # router without a model id
     with patch("argus.graph.get_settings", return_value=s), caplog.at_level(logging.WARNING):
         assert graph._reviewer_models_map() == {}
+
+
+# --- halted and lite paths carry the field -------------------------------------------
+
+
+async def test_halted_round_serialises_with_reviewer_models() -> None:
+    from argus.scope import halt_response
+    from tests.test_scope_gate import HEAD, _run
+
+    halted = halt_response("scope_split", "two behaviors", HEAD).model_dump()
+    with patch("argus.graph.get_settings", return_value=_settings()):
+        resp, backend, _ = await _run({"response": halted, "head_sha": HEAD, "findings": []})
+    assert resp.halt is not None
+    assert set(resp.reviewer_models) == set(bench.resolved_roles(settings=_settings()))
+    row = backend.upsert_completed_row.call_args.kwargs["row"]
+    assert row.result_json["halt"]["code"] == "scope_split"
+    assert set(row.result_json["reviewer_models"]) == set(resp.reviewer_models)
+    assert row.subagent_model == resolve_alias("gemini-mini")
+
+
+async def test_lite_round_reports_an_empty_reviewer_models_map() -> None:
+    from argus.models import ReviewResponse, RiskLevel, Verdict
+    from tests.test_scope_gate import HEAD, _run, _scope_dict
+
+    lite = ReviewResponse(
+        verdict=Verdict.APPROVE, risk_level=RiskLevel.LOW, review_comment="ok", lite_mode=True
+    ).model_dump()
+    resp, backend, _ = await _run(
+        {
+            "response": lite,
+            "head_sha": HEAD,
+            "findings": [],
+            "is_lite": True,
+            "scope": _scope_dict(),
+        }
+    )
+    assert resp.reviewer_models == {}
+    assert backend.upsert_completed_row.call_args.kwargs["row"].result_json["reviewer_models"] == {}
