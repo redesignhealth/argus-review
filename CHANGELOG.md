@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
 ### Added
 
 - Per-role models for the bulk reviewers. Each bulk-shaped role (`system-generalist`, `tests-and-docs` and every `specialist-<name>`) can now have its own optional `[roles.<role>]` bench table with any subset of `platform`, `model`, `caching` and `effort`; unspecified keys are inherited from `[bulk_reviewer]`, so existing bench files behave exactly as before. `prompt_name` is rejected there (bulk roles keep their built-in prompt), a role that names a platform other than the inherited one must name a model, and platform/model compatibility, router model id shape and `effort` support are validated per role, with errors that name the role. Platform inference from the model id (a model-only override picks the platform that model belongs to) applies to `[bulk_reviewer]` and to the other role tables, but not to the bulk-role tables: a bulk-role table that sets only `model` inherits its platform from `[bulk_reviewer]`, so set `platform` and `model` together to change provider for a role. `effort = "none"` (accepted only in bulk-role tables) opts a role out of an inherited `effort`. The result JSON also gains a `reviewer_models` map of the configured platform, model and effort per role. `--specialist-model` / `--specialist-platform` still set the `[bulk_reviewer]` group default after every file layer, and a role's own table is the more specific choice and wins for that role; one INFO line names the roles where that happens. With `ARGUS_NO_BENCH_OVERRIDES` set no per-role table exists, so the flags apply to every bulk role as before. See `docs/BENCH.md`.
@@ -512,7 +514,8 @@ The changed entry on the precheck scanner gate's note and the first fixed entry 
   packaged set.
 - `argus --version`, `argus prompts list`, and `argus prompts export`.
 
-[Unreleased]: https://github.com/redesignhealth/argus-review/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/redesignhealth/argus-review/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/redesignhealth/argus-review/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/redesignhealth/argus-review/compare/v0.5.1...v1.0.0
 [0.5.1]: https://github.com/redesignhealth/argus-review/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/redesignhealth/argus-review/compare/v0.4.3...v0.5.0
