@@ -665,7 +665,7 @@ async def test_every_pre_dispatch_halt_reports_no_reviewer_models(code: str) -> 
     from argus.scope import halt_response
     from tests.run_review_helpers import HEAD, _run
 
-    halted = halt_response(code, "d", HEAD).model_dump()  # type: ignore[arg-type]
+    halted = halt_response(code, "d", HEAD).model_dump()
     with patch("argus.graph.get_settings", return_value=_settings()):
         resp, _, _ = await _run({"response": halted, "head_sha": HEAD, "findings": []})
     assert resp.halt is not None and resp.halt.code == code
