@@ -12,6 +12,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
+from argus.bench import ReasoningEffort
+
 # ---------------------------------------------------------------------------
 # Enums
 # ---------------------------------------------------------------------------
@@ -237,13 +239,13 @@ class ReviewHalt(BaseModel):
 
 
 class ReviewerModel(BaseModel):
-    """The platform/model/effort a leaf reviewer role actually ran on."""
+    """The configured platform/model/effort for a leaf reviewer role."""
 
     platform: str = Field(description="Bench platform, e.g. 'claude-sdk' or 'openai-router'")
     model: str = Field(
         description="Concrete model id (alias resolved); an opaque id as-is for 'openai-router'"
     )
-    effort: Optional[str] = Field(
+    effort: Optional[ReasoningEffort] = Field(
         None, description="Configured reasoning effort ('low'|'medium'|'high'), None if unset"
     )
 
@@ -313,6 +315,7 @@ class ReviewResponse(BaseModel):
     )
     reviewer_models: dict[str, ReviewerModel] = Field(
         default_factory=dict,
-        description="Resolved platform/model/effort per leaf reviewer role (bench role name "
-        "-> setting); empty for lite reviews, which do not use the bench",
+        description="Configured platform/model/effort per leaf reviewer role (bench role name "
+        "-> setting), resolved from the bench config when the review finished; empty for lite "
+        "reviews, halted reviews (no reviewer ran) and when the bench cannot be resolved",
     )

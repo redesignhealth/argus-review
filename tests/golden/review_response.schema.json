@@ -191,11 +191,16 @@
       "type": "object"
     },
     "ReviewerModel": {
-      "description": "The platform/model/effort a leaf reviewer role actually ran on.",
+      "description": "The configured platform/model/effort for a leaf reviewer role.",
       "properties": {
         "effort": {
           "anyOf": [
             {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ],
               "type": "string"
             },
             {
@@ -512,7 +517,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/ReviewerModel"
       },
-      "description": "Resolved platform/model/effort per leaf reviewer role (bench role name -> setting); empty for lite reviews, which do not use the bench",
+      "description": "Configured platform/model/effort per leaf reviewer role (bench role name -> setting), resolved from the bench config when the review finished; empty for lite reviews, halted reviews (no reviewer ran) and when the bench cannot be resolved",
       "title": "Reviewer Models",
       "type": "object"
     },

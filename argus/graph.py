@@ -3719,7 +3719,7 @@ def _bulk_reviewer_model_label() -> str | None:
         if bulk["platform"] == bench.ROUTER_PLATFORM:
             return f"{bulk['platform']}:{bulk['model']}"
         return resolve_model_alias(bulk["model"])
-    except Exception:  # noqa: BLE001
+    except (ValueError, KeyError, OSError):  # bench/config/alias resolution failures
         logger.warning(
             "Could not resolve the bulk reviewer model for the review record", exc_info=True
         )
@@ -3727,7 +3727,10 @@ def _bulk_reviewer_model_label() -> str | None:
 
 
 def _reviewer_models_map() -> dict[str, ReviewerModel]:
-    """Resolved platform/model/effort per leaf reviewer role, for the result and record.
+    """Configured platform/model/effort per leaf reviewer role, for the result and record.
+
+    This is the bench configuration in effect when the review finished (resolved from
+    config, not captured at dispatch).
 
     Model ids follow ``_bulk_reviewer_model_label``: aliases are stored as their concrete
     id, a router model id as given (its platform is a separate field). Empty if the bench
@@ -3746,7 +3749,7 @@ def _reviewer_models_map() -> dict[str, ReviewerModel]:
             )
             out[role] = ReviewerModel(platform=entry.platform, model=model, effort=entry.effort)
         return out
-    except Exception:  # noqa: BLE001
+    except (ValueError, KeyError, OSError):  # bench/config/alias resolution failures
         logger.warning("Could not resolve the per-role reviewer models", exc_info=True)
         return {}
 
@@ -3928,7 +3931,10 @@ async def run_review(
     elapsed = time.monotonic() - pipeline_start
     is_lite = result.get("is_lite", False)
     reviewer_version = "v3-lite" if is_lite else "v3"
-    response.reviewer_models = {} if is_lite else _reviewer_models_map()
+    # Lite reviews and halts (nothing dispatched) report no reviewer models.
+    response.reviewer_models = (
+        {} if is_lite or response.halt is not None else _reviewer_models_map()
+    )
 
     # stage_costs is the single source of truth for cost -- do not also sum
     # the per-component costs that fed it (that would double-count).

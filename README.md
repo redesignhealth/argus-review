@@ -260,7 +260,7 @@ Precedence, lowest to highest: packaged default, user and repo bench files,
 `ARGUS_BENCH_FILE`, the `--specialist-model` / `--specialist-platform` group
 flags (which set the `[bulk_reviewer]` default), then a role's own table. The
 result JSON gains a `reviewer_models` map of the platform, model and effort each
-role ran on. See [`docs/BENCH.md`](docs/BENCH.md) for the full rules.
+role is configured to run on. See [`docs/BENCH.md`](docs/BENCH.md) for the full rules.
 
 ## Managing secrets
 
