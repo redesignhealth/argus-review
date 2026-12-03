@@ -1,0 +1,655 @@
+{
+  "planner_review_plan": {
+    "name": "review_plan",
+    "schema": {
+      "$defs": {
+        "FileEntry": {
+          "additionalProperties": false,
+          "description": "A single file changed in the PR.",
+          "properties": {
+            "change_type": {
+              "description": "One of: added, modified, deleted",
+              "title": "Change Type",
+              "type": "string"
+            },
+            "path": {
+              "description": "File path relative to repo root",
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "change_type"
+          ],
+          "title": "FileEntry",
+          "type": "object"
+        },
+        "SystemGroup": {
+          "additionalProperties": false,
+          "description": "A logical group of files that should be reviewed together.",
+          "properties": {
+            "conventions": {
+              "description": "Relevant .cursorrules excerpt or conventions",
+              "title": "Conventions",
+              "type": "string"
+            },
+            "files": {
+              "description": "File paths assigned to this group",
+              "items": {
+                "type": "string"
+              },
+              "title": "Files",
+              "type": "array"
+            },
+            "name": {
+              "description": "Human-readable group name, e.g. 'backend API endpoints'",
+              "title": "Name",
+              "type": "string"
+            },
+            "review_focus": {
+              "description": "Specific things to check for this group",
+              "title": "Review Focus",
+              "type": "string"
+            },
+            "specialists_needed": {
+              "description": "Specialist co-reviewers to dispatch. Must be one of: deployment, frontend, infra, llm-patterns, observability, orchestration, security, slackbot, sql.",
+              "items": {
+                "enum": [
+                  "security",
+                  "sql",
+                  "infra",
+                  "orchestration",
+                  "frontend",
+                  "slackbot",
+                  "deployment",
+                  "llm-patterns",
+                  "observability"
+                ],
+                "type": "string"
+              },
+              "title": "Specialists Needed",
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "files",
+            "conventions",
+            "review_focus",
+            "specialists_needed"
+          ],
+          "title": "SystemGroup",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Output of the planner step \u2014 drives the rest of the pipeline.",
+      "properties": {
+        "cross_cutting_concerns": {
+          "description": "Issues that span multiple groups (e.g. 'migration ordering')",
+          "items": {
+            "type": "string"
+          },
+          "title": "Cross Cutting Concerns",
+          "type": "array"
+        },
+        "file_manifest": {
+          "description": "All changed files in the PR",
+          "items": {
+            "$ref": "#/$defs/FileEntry"
+          },
+          "title": "File Manifest",
+          "type": "array"
+        },
+        "system_groups": {
+          "description": "Groups of files to review together",
+          "items": {
+            "$ref": "#/$defs/SystemGroup"
+          },
+          "title": "System Groups",
+          "type": "array"
+        }
+      },
+      "required": [
+        "system_groups",
+        "cross_cutting_concerns",
+        "file_manifest"
+      ],
+      "title": "ReviewPlan",
+      "type": "object"
+    },
+    "strict": true,
+    "type": "json_schema"
+  },
+  "writer_review_response": {
+    "name": "review_response",
+    "schema": {
+      "$defs": {
+        "DroppedFinding": {
+          "additionalProperties": false,
+          "description": "A BLOCKING finding that was rejected by the post-writer validator.",
+          "properties": {
+            "finding": {
+              "$ref": "#/$defs/Finding"
+            },
+            "rejection_rationale": {
+              "description": "Evidence-based explanation of why this finding was rejected",
+              "title": "Rejection Rationale",
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "rejection_rationale"
+          ],
+          "title": "DroppedFinding",
+          "type": "object"
+        },
+        "Finding": {
+          "additionalProperties": false,
+          "description": "A single review finding.",
+          "properties": {
+            "category": {
+              "description": "Review category: code-correctness, security, cross-layer, test-adequacy, cross-cutting, deterministic-precheck (a candidate-rule hit from a deterministic scanner such as semgrep/zizmor), coverage-gap (a reviewer session or scanner that timed out or crashed, synthesized by helpers.build_degraded_coverage_findings -- not a real code-quality finding), precheck-scanner-failure (the fail-closed scanner gate's own note, synthesized by helpers.apply_precheck_scanner_failure_gate -- not a real code-quality finding), argus-self-config (a modification to Argus's own reviewer bench configuration)",
+              "title": "Category",
+              "type": "string"
+            },
+            "description": {
+              "description": "Human-readable description of the finding",
+              "title": "Description",
+              "type": "string"
+            },
+            "file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "File path, if applicable",
+              "title": "File"
+            },
+            "line": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Line number, if applicable",
+              "title": "Line"
+            },
+            "severity": {
+              "$ref": "#/$defs/Severity"
+            },
+            "suggestion": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Suggested fix or improvement",
+              "title": "Suggestion"
+            }
+          },
+          "required": [
+            "severity",
+            "category",
+            "file",
+            "line",
+            "description",
+            "suggestion"
+          ],
+          "title": "Finding",
+          "type": "object"
+        },
+        "PriorFeedbackItem": {
+          "additionalProperties": false,
+          "description": "Status of a prior-round finding after verification.",
+          "properties": {
+            "description": {
+              "description": "Original finding description",
+              "title": "Description",
+              "type": "string"
+            },
+            "file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File"
+            },
+            "rationale": {
+              "default": "",
+              "description": "Why this status was assigned",
+              "title": "Rationale",
+              "type": "string"
+            },
+            "severity": {
+              "description": "Original severity: BLOCKING or SUGGESTION",
+              "title": "Severity",
+              "type": "string"
+            },
+            "status": {
+              "description": "RESOLVED, UNRESOLVED, or REGRESSED",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "severity",
+            "description",
+            "file",
+            "status",
+            "rationale"
+          ],
+          "title": "PriorFeedbackItem",
+          "type": "object"
+        },
+        "ReviewHalt": {
+          "additionalProperties": false,
+          "description": "Pipeline-generated stop: the review ended before a normal verdict (always BLOCKING).",
+          "properties": {
+            "code": {
+              "enum": [
+                "scope_split",
+                "scope_unverified",
+                "dispatch_budget_exceeded",
+                "gap_fill_cap_exceeded",
+                "degraded_coverage"
+              ],
+              "title": "Code",
+              "type": "string"
+            },
+            "detail": {
+              "title": "Detail",
+              "type": "string"
+            },
+            "dispatch_budget": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Dispatch Budget"
+            },
+            "dispatch_count": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Dispatch Count"
+            },
+            "head_sha": {
+              "title": "Head Sha",
+              "type": "string"
+            },
+            "split_suggestions": {
+              "items": {
+                "$ref": "#/$defs/ScopeBehavior"
+              },
+              "title": "Split Suggestions",
+              "type": "array"
+            }
+          },
+          "required": [
+            "code",
+            "detail",
+            "head_sha",
+            "split_suggestions",
+            "dispatch_count",
+            "dispatch_budget"
+          ],
+          "title": "ReviewHalt",
+          "type": "object"
+        },
+        "RiskLevel": {
+          "description": "Risk classification for the PR.",
+          "enum": [
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "CRITICAL"
+          ],
+          "title": "RiskLevel",
+          "type": "string"
+        },
+        "ScopeBehavior": {
+          "additionalProperties": false,
+          "description": "One independently mergeable behavior within a PR.",
+          "properties": {
+            "depends_on": {
+              "description": "Titles of behaviors this one depends on",
+              "items": {
+                "type": "string"
+              },
+              "title": "Depends On",
+              "type": "array"
+            },
+            "files": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Files",
+              "type": "array"
+            },
+            "title": {
+              "description": "Unique behavior title within the receipt",
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "files",
+            "depends_on"
+          ],
+          "title": "ScopeBehavior",
+          "type": "object"
+        },
+        "ScopeReceipt": {
+          "additionalProperties": false,
+          "description": "Pipeline-generated proof that the full PR was scope-checked at a pinned head.",
+          "properties": {
+            "base_sha": {
+              "title": "Base Sha",
+              "type": "string"
+            },
+            "behaviors": {
+              "items": {
+                "$ref": "#/$defs/ScopeBehavior"
+              },
+              "title": "Behaviors",
+              "type": "array"
+            },
+            "head_sha": {
+              "title": "Head Sha",
+              "type": "string"
+            },
+            "override_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Human override reason when the gate was explicitly overridden",
+              "title": "Override Reason"
+            },
+            "rationale": {
+              "default": "",
+              "title": "Rationale",
+              "type": "string"
+            }
+          },
+          "required": [
+            "base_sha",
+            "head_sha",
+            "behaviors",
+            "rationale",
+            "override_reason"
+          ],
+          "title": "ScopeReceipt",
+          "type": "object"
+        },
+        "Severity": {
+          "description": "Finding severity \u2014 only two levels by design.\n\nBLOCKING = runtime failures and security vulnerabilities only.\nSUGGESTION = everything else.",
+          "enum": [
+            "BLOCKING",
+            "SUGGESTION"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "SystemCoverage": {
+          "additionalProperties": false,
+          "description": "Coverage status for a reviewed system group.",
+          "properties": {
+            "checks_performed": {
+              "description": "What conventions/patterns were checked",
+              "items": {
+                "type": "string"
+              },
+              "title": "Checks Performed",
+              "type": "array"
+            },
+            "files_explored": {
+              "description": "Files the subagent read",
+              "items": {
+                "type": "string"
+              },
+              "title": "Files Explored",
+              "type": "array"
+            },
+            "system": {
+              "description": "System group name, e.g. 'Review service orchestrator'",
+              "title": "System",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "files_explored",
+            "checks_performed"
+          ],
+          "title": "SystemCoverage",
+          "type": "object"
+        },
+        "TokenUsage": {
+          "additionalProperties": false,
+          "description": "Aggregated token usage across orchestrator + all subagents.",
+          "properties": {
+            "cache_creation_tokens": {
+              "default": 0,
+              "title": "Cache Creation Tokens",
+              "type": "integer"
+            },
+            "cache_read_tokens": {
+              "default": 0,
+              "title": "Cache Read Tokens",
+              "type": "integer"
+            },
+            "cost_usd": {
+              "default": 0.0,
+              "description": "Estimated total cost in USD",
+              "title": "Cost Usd",
+              "type": "number"
+            },
+            "input_tokens": {
+              "default": 0,
+              "title": "Input Tokens",
+              "type": "integer"
+            },
+            "output_tokens": {
+              "default": 0,
+              "title": "Output Tokens",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_creation_tokens",
+            "cost_usd"
+          ],
+          "title": "TokenUsage",
+          "type": "object"
+        },
+        "Verdict": {
+          "description": "Overall review verdict.",
+          "enum": [
+            "APPROVE",
+            "BLOCKING"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "description": "POST /review response body.",
+      "properties": {
+        "coverage_map": {
+          "items": {
+            "$ref": "#/$defs/SystemCoverage"
+          },
+          "title": "Coverage Map",
+          "type": "array"
+        },
+        "diff_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "'sha256:<hex>' of the exact UTF-8 bytes of the supplied diff document (None for ordinary PR reviews)",
+          "title": "Diff Digest"
+        },
+        "dropped_findings": {
+          "description": "BLOCKING findings rejected by the validator (audit trail, not shown in comment)",
+          "items": {
+            "$ref": "#/$defs/DroppedFinding"
+          },
+          "title": "Dropped Findings",
+          "type": "array"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "lite_mode": {
+          "default": false,
+          "description": "True if this review was performed in lite mode (single-pass check)",
+          "title": "Lite Mode",
+          "type": "boolean"
+        },
+        "notes_for_next_round": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Structured notes for the next review round (coverage map + findings with status)",
+          "title": "Notes For Next Round"
+        },
+        "preflight_reason": {
+          "default": "",
+          "description": "Preflight routing reason \u2014 stored in result_json for lite round history",
+          "title": "Preflight Reason",
+          "type": "string"
+        },
+        "prior_feedback": {
+          "description": "Verification status of prior-round findings (empty for round 1)",
+          "items": {
+            "$ref": "#/$defs/PriorFeedbackItem"
+          },
+          "title": "Prior Feedback",
+          "type": "array"
+        },
+        "prior_review_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "UUID of the prior review this round builds on (None for round 1)",
+          "title": "Prior Review Id"
+        },
+        "review_comment": {
+          "description": "Formatted markdown comment ready to post on the PR",
+          "title": "Review Comment",
+          "type": "string"
+        },
+        "review_kind": {
+          "default": "pr",
+          "description": "'supplied_diff' when the diff was supplied by the caller, else 'pr'",
+          "enum": [
+            "pr",
+            "supplied_diff"
+          ],
+          "title": "Review Kind",
+          "type": "string"
+        },
+        "review_round": {
+          "default": 1,
+          "description": "Which review round this is (1 = first review, 2+ = incremental)",
+          "title": "Review Round",
+          "type": "integer"
+        },
+        "risk_level": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "verdict",
+        "risk_level",
+        "findings",
+        "dropped_findings",
+        "prior_feedback",
+        "coverage_map",
+        "notes_for_next_round",
+        "review_comment",
+        "review_round",
+        "prior_review_id",
+        "usage",
+        "lite_mode",
+        "preflight_reason",
+        "review_kind",
+        "diff_digest"
+      ],
+      "title": "ReviewResponse",
+      "type": "object"
+    },
+    "strict": true,
+    "type": "json_schema"
+  }
+}

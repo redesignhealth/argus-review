@@ -201,7 +201,8 @@ argus review owner/repo --pr 123 --dismiss "B2 -- pre-existing, not from this PR
 # reviewer, specialists, tests-and-docs) from its low-cost Gemini default onto
 # claude-sdk with the specified model, and also updates the writer and lite-review
 # paths -- both flags in this example trade cost for reasoning headroom, don't use
-# them together as a low-cost default. Any non-empty --specialist-model value also withholds
+# them together as a low-cost default. Per-role [roles.<name>] bench tables still win
+# over this flag for their own role (see docs/BENCH.md). Any non-empty --specialist-model value also withholds
 # the 1M-context beta from that same highest-volume path, since the beta is
 # only verified against the unoverridden default (autocompact may thrash on
 # long reviews under this override -- see argus/runners.py for the tradeoff).
@@ -235,6 +236,32 @@ argus prompts export ./my-prompts
   prior round from storage automatically: round 2+ verifies whether
   previously reported findings were resolved, regressed, or are still open,
   scoped to just the commits since the last review — not a full re-review.
+
+## Choosing models per reviewer role
+
+Every bulk reviewer (the system generalists, each specialist, tests-and-docs)
+runs on the `[bulk_reviewer]` default of the reviewer bench. To use a cheaper
+model on low-risk topics and a stronger one on security or infrastructure, give
+individual roles their own `[roles.<role>]` table in `.argus/bench.toml`; keys
+you leave out are inherited from `[bulk_reviewer]`:
+
+```toml
+[roles.specialist-security]
+platform = "claude-sdk"
+model    = "claude-opus"
+effort   = "high"        # optional: low | medium | high (claude-sdk, openai-*)
+
+[roles.specialist-sql]
+platform = "openai-responses"
+model    = "gpt-mini"
+```
+
+Precedence, lowest to highest: packaged default, user and repo bench files,
+`ARGUS_BENCH_FILE`, the `--specialist-model` / `--specialist-platform` group
+flags (which set the `[bulk_reviewer]` default), then a role's own table. The
+result JSON gains a `reviewer_models` map of the platform, model and effort each
+role is configured to run on (empty for lite reviews, halts before dispatch and an
+unresolvable bench). See [`docs/BENCH.md`](docs/BENCH.md) for the full rules.
 
 ## Managing secrets
 
@@ -437,7 +464,8 @@ see the [write-up](https://www.redesignhealth.com/content/agentic-code-review-ha
 - [`docs/BUILDING_A_REVIEW_LOOP.md`](docs/BUILDING_A_REVIEW_LOOP.md) — how to
   wrap Argus in a review → fix → re-review automation loop gated on CI.
 - [`docs/BENCH.md`](docs/BENCH.md) — configure the static reviewer bench to
-  choose platforms and models for leaf reviewers.
+  choose platforms and models for leaf reviewers, including per-specialist
+  overrides.
 - [`docs/PRECHECKS.md`](docs/PRECHECKS.md) — the deterministic, non-LLM gate
   that runs before the LLM pipeline: CI-status routing signal and custom
   semgrep rules mined from Argus's own recurring findings.

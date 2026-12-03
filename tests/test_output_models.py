@@ -7,15 +7,16 @@ and LLMOutputModel schema generation for compatibility with OpenAI Responses API
 from __future__ import annotations
 
 from typing import Literal
+
+import pytest
 from pydantic import BaseModel, Field
 
-from argus.graph import _PIPELINE_ONLY_RESPONSE_FIELDS
+from argus.graph import _PIPELINE_ONLY_RESPONSE_FIELDS, _review_response_format
 from argus.llm.output_models import (
     LLMOutputModel,
     make_schema_strict,
     pydantic_to_response_format,
 )
-from argus.models import ReviewResponse
 
 
 class SampleModel(BaseModel):
@@ -85,11 +86,7 @@ class TestPydanticToResponseFormat:
 
     def test_review_response_with_pipeline_only_fields_excluded(self) -> None:
         """ReviewResponse with _PIPELINE_ONLY_RESPONSE_FIELDS matches production graph.py usage."""
-        rf = pydantic_to_response_format(
-            ReviewResponse,
-            "review_response",
-            exclude=_PIPELINE_ONLY_RESPONSE_FIELDS,
-        )
+        rf = _review_response_format()
 
         assert rf["type"] == "json_schema"
         assert rf["name"] == "review_response"
@@ -186,3 +183,32 @@ class TestMakeSchemaStrict:
         }
         strict_schema = make_schema_strict(schema)
         assert strict_schema == {"$ref": "#/$defs/SomeType"}
+
+
+class _Inner(BaseModel):
+    x: int = 0
+
+
+class _OnlyInner(BaseModel):
+    keep: str = ""
+    only: _Inner = Field(default_factory=_Inner)
+
+
+class _BothUse(BaseModel):
+    a: _Inner = Field(default_factory=_Inner)
+    b: _Inner = Field(default_factory=_Inner)
+
+
+class TestExcludeDefs:
+    def test_drops_a_def_only_the_excluded_field_referenced(self) -> None:
+        rf = pydantic_to_response_format(_OnlyInner, exclude={"only"}, exclude_defs={"_Inner"})
+        assert "_Inner" not in rf["schema"].get("$defs", {})
+        assert set(rf["schema"]["properties"]) == {"keep"}
+
+    def test_missing_def_raises(self) -> None:
+        with pytest.raises(ValueError, match="not a \\$defs entry"):
+            pydantic_to_response_format(_OnlyInner, exclude={"only"}, exclude_defs={"Nope"})
+
+    def test_def_still_referenced_by_a_remaining_ref_raises(self) -> None:
+        with pytest.raises(ValueError, match="still points at it"):
+            pydantic_to_response_format(_BothUse, exclude={"a"}, exclude_defs={"_Inner"})

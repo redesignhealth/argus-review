@@ -9,18 +9,34 @@ This is deliberately NOT a dynamic/adaptive routing system -- it is a static,
 PR-reviewed config with a human-editable override chain, in the same
 spirit as ``argus.prompts_runtime``'s prompt override chain.
 
-Two kinds of config unit, not a per-role table:
+Two kinds of config unit:
 
-1. ``[bulk_reviewer]`` -- ONE shared platform+model+caching setting that
-   applies to every generalist-shaped leaf reviewer as a single unit:
+1. ``[bulk_reviewer]`` -- the shared platform+model+caching(+optional effort)
+   default for every generalist-shaped leaf reviewer:
    ``run_system_reviewer`` (per system group, including gap-fill
-   reviewers, which reuse the same code path), every named specialist,
-   and the tests-and-docs reviewer. Each of these still resolves its OWN
+   reviewers, which reuse the same code path), every named specialist, and
+   the tests-and-docs reviewer. Each of these still resolves its OWN
    existing prompt file exactly as before (see ``BULK_ROLE_PROMPTS``) --
-   only platform/model/caching is shared.
-2. ``[roles.<name>]`` -- an independent platform+model+prompt_name+caching
-   config for everything else: ``cross-cutting``, ``blocking-validator``,
-   ``feedback-verifier``. Unrelated to the bulk bucket and to each other.
+   only platform/model/caching/effort are configurable.
+2. ``[roles.<name>]`` -- for the individual roles ``cross-cutting``,
+   ``blocking-validator`` and ``feedback-verifier``: an independent
+   platform+model+prompt_name+caching(+effort) config.
+
+A ``[roles.<bulk role>]`` table (``system-generalist``, ``tests-and-docs``,
+``specialist-<name>`` for each ``SpecialistName``) is also accepted and is a
+SPARSE override of ``[bulk_reviewer]`` for that one role: any subset of
+``platform``, ``model``, ``caching`` and ``effort``; every unspecified key is
+inherited from ``[bulk_reviewer]``. ``prompt_name`` is rejected there (bulk
+roles keep their built-in prompt). When a bulk role's table names a platform
+other than the inherited one it must also name a ``model``. Validation runs on
+the effective (inherited + overridden) values and names the role.
+
+``effort`` (``low`` | ``medium`` | ``high``) is optional everywhere and absent
+means today's behaviour exactly. It is honoured by ``claude-sdk``
+(``ClaudeAgentOptions.effort``), ``openai-responses`` and ``openai-router``
+(``reasoning={"effort": ...}`` on the Responses request) and rejected on
+``gemini``, whose thinking control is model-specific. A ``[roles.<bulk role>]`` table
+can opt out of an ``effort`` inherited from ``[bulk_reviewer]`` with ``effort = "none"``.
 
 Override chain (mirrors ``argus.prompts_runtime`` exactly, including its
 opt-out convention), lowest to highest priority:
@@ -38,10 +54,19 @@ opt-out convention), lowest to highest priority:
    specifies. Raises if the path doesn't exist (the caller explicitly
    asked for it, so a typo should fail loudly, not silently fall through).
 
-``--specialist-platform`` / ``ARGUS_SPECIALIST_PLATFORM`` (with
-``--specialist-model``) selects the bulk reviewers' platform from the CLI or
-environment, applied after every layer above, so it works with overrides
-disabled (see ``_load_bench_cached``).
+``--specialist-platform`` / ``ARGUS_SPECIALIST_PLATFORM`` and
+``--specialist-model`` / ``ARGUS_SPECIALIST_MODEL`` select the bulk reviewers'
+group default from the CLI or environment. They are applied after every layer
+above and write ``[bulk_reviewer]`` only, so they work with overrides disabled
+(see ``_load_bench_cached``) and replace the group default that per-role tables
+inherit from. An explicit ``[roles.<bulk role>]`` platform or model is a more
+specific choice and still wins for that role; one INFO line lists the roles
+where that happens. Net precedence for a bulk role, lowest to highest: packaged
+default ``[bulk_reviewer]`` < user/repo overlays < ``ARGUS_BENCH_FILE`` (each
+sparse-merged, for ``[bulk_reviewer]`` and ``[roles.<role>]`` alike) <
+CLI/env group flags (``[bulk_reviewer]`` only) < the role's own
+``[roles.<role>]`` keys, where set. With ``ARGUS_NO_BENCH_OVERRIDES`` no
+per-role table exists, so the flags then apply to every bulk role.
 
 Setting ``ARGUS_NO_BENCH_OVERRIDES`` truthy skips layers 2-4 and forces
 the packaged default only -- for CI/official runs that must not pick up a
@@ -92,7 +117,7 @@ from typing import Any, Final, Literal, get_args
 from pydantic import TypeAdapter, ValidationError
 
 from argus.llm import models as model_aliases
-from argus.pipeline_models import SpecialistName
+from argus.pipeline_models import ReasoningEffort, SpecialistName
 from argus.prompts_runtime import known_packaged_prompts
 
 logger = logging.getLogger(__name__)
@@ -114,8 +139,23 @@ _VALID_MODEL_ALIASES: Final[frozenset[str]] = frozenset(model_aliases.ALIAS_MAP)
 )
 
 _TOP_LEVEL_KEYS: Final[frozenset[str]] = frozenset({"bulk_reviewer", "roles"})
-_BULK_KEYS: Final[frozenset[str]] = frozenset({"platform", "model", "caching"})
-_ROLE_KEYS: Final[frozenset[str]] = frozenset({"platform", "model", "prompt_name", "caching"})
+_BULK_KEYS: Final[frozenset[str]] = frozenset({"platform", "model", "caching", "effort"})
+_ROLE_KEYS: Final[frozenset[str]] = frozenset(
+    {"platform", "model", "prompt_name", "caching", "effort"}
+)
+# A ``[roles.<bulk role>]`` table is a sparse override of ``[bulk_reviewer]``: the
+# prompt stays the role's built-in one, so ``prompt_name`` is not accepted.
+_BULK_ROLE_TABLE_KEYS: Final[frozenset[str]] = frozenset({"platform", "model", "caching", "effort"})
+
+#: Optional reasoning-effort levels, passed through where the platform supports them.
+_VALID_EFFORT: Final[frozenset[str]] = frozenset(get_args(ReasoningEffort))
+#: Platforms whose runner can honour ``effort`` (``claude-sdk`` via
+#: ``ClaudeAgentOptions.effort``; the OpenAI Responses runner via
+#: ``reasoning={"effort": ...}``). ``gemini`` cannot: its thinking control is
+#: model-specific (``thinking_level`` vs ``thinking_budget``), so ``effort`` is rejected.
+EFFORT_PLATFORMS: Final[frozenset[str]] = frozenset(
+    {"claude-sdk", "openai-responses", ROUTER_PLATFORM}
+)
 
 # Conservative shape for an opaque router model id: starts with an
 # alphanumeric (so it can never be mistaken for a CLI flag), then letters,
@@ -186,6 +226,7 @@ class BenchEntry:
     model: str
     prompt_name: str
     caching: str = "auto"
+    effort: ReasoningEffort | None = None
 
 
 RunnerFn = Callable[..., Awaitable[Any]]
@@ -269,6 +310,8 @@ def _infer_platforms_for_overlay(overlay: dict[str, Any]) -> dict[str, Any]:
 
     Prevents sparse model-only overrides (such as `model = "claude-mini"`) from inheriting
     an incompatible platform (like the default `platform = "gemini"`) from a lower layer.
+    Applies to ``[bulk_reviewer]`` and individual ``[roles.<name>]`` tables, never to the
+    bulk-role tables (``[roles.system-generalist]`` etc.), which inherit from ``[bulk_reviewer]``.
     """
     result = dict(overlay)
     if "bulk_reviewer" in result and isinstance(result["bulk_reviewer"], dict):
@@ -281,7 +324,11 @@ def _infer_platforms_for_overlay(overlay: dict[str, Any]) -> dict[str, Any]:
     if "roles" in result and isinstance(result["roles"], dict):
         roles = dict(result["roles"])
         for role_name, role_table in roles.items():
-            if isinstance(role_table, dict):
+            # A bulk role's table is a sparse override of [bulk_reviewer]: a model-only table
+            # must inherit the group platform (router model ids are opaque, so inferring
+            # from a ``gpt-...`` id would silently move the role off the router). Never
+            # infer for those; only full individual-role tables get inference.
+            if isinstance(role_table, dict) and role_name not in BULK_ROLE_PROMPTS:
                 r = dict(role_table)
                 if "model" in r and isinstance(r["model"], str) and "platform" not in r:
                     inferred = infer_platform_for_model(r["model"])
@@ -438,9 +485,12 @@ def _load_bench_cached(
     # ARGUS_NO_BENCH_OVERRIDES is set. With ``openai-router`` the model is an
     # opaque router model id, used for the bulk reviewers only: the writer and
     # every other role keep their direct-provider models (see argus.llm.models).
+    # A malformed (non-table) [bulk_reviewer] is left alone here: validation below
+    # raises the named error instead of a TypeError.
+    bulk_is_table = isinstance(merged.get("bulk_reviewer"), dict)
     if specialist_platform:
         _validate_platform(specialist_platform, "ARGUS_SPECIALIST_PLATFORM")
-        bulk = merged["bulk_reviewer"]
+        bulk = merged["bulk_reviewer"] if bulk_is_table else {}
         bulk["platform"] = specialist_platform
         if specialist_platform == ROUTER_PLATFORM:
             if not specialist_model:
@@ -455,12 +505,55 @@ def _load_bench_cached(
             bulk["model"] = "claude-default"
         else:
             bulk["model"] = specialist_model or _PLATFORM_DEFAULT_MODEL[specialist_platform]
-    elif specialist_model:
+    elif specialist_model and bulk_is_table:
         merged["bulk_reviewer"]["platform"] = "claude-sdk"
         merged["bulk_reviewer"]["model"] = "claude-default"
 
-    _validate_raw_bench(merged)
+    _validate_raw_bench(
+        merged,
+        group_flags=(
+            "--specialist-platform/--specialist-model rewrote [bulk_reviewer] to "
+            f"{_group_default_label(merged['bulk_reviewer'])}"
+            if specialist_platform or specialist_model
+            else None
+        ),
+    )
+    if (specialist_platform or specialist_model) and bulk_is_table:
+        _log_roles_differing_from_group_flags(merged)
     return merged
+
+
+def _group_default_label(bulk: Any) -> str:
+    """``platform:model`` of ``[bulk_reviewer]`` for messages; safe on a malformed table."""
+    if not isinstance(bulk, dict):
+        return "<malformed [bulk_reviewer]>"
+    return f"{bulk.get('platform', '?')}:{bulk.get('model', '?')}"
+
+
+def _log_roles_differing_from_group_flags(merged: dict[str, Any]) -> None:
+    """One INFO line naming bulk roles whose own table wins over the group flags.
+
+    ``--specialist-model`` / ``--specialist-platform`` set ``[bulk_reviewer]`` only, so an
+    explicit ``[roles.<bulk role>]`` platform/model keeps winning; make that visible.
+    """
+    bulk = merged["bulk_reviewer"]
+    roles = merged.get("roles", {})
+    differing: list[str] = []
+    for role in BULK_ROLE_PROMPTS:
+        table = roles.get(role)
+        if not isinstance(table, dict):
+            continue
+        effective = _effective_bulk_table(bulk, table)
+        if (effective["platform"], effective["model"]) != (bulk["platform"], bulk["model"]):
+            differing.append(f"{role}={effective['platform']}:{effective['model']}")
+    if differing:
+        logger.info(
+            "bench: --specialist-model/--specialist-platform set the group default to %s:%s; "
+            "per-role [roles.<name>] tables still apply to: %s",
+            bulk["platform"],
+            bulk["model"],
+            ", ".join(differing),
+        )
 
 
 def load_bench(settings: Any = None) -> dict[str, Any]:
@@ -506,6 +599,24 @@ def _validate_caching(value: Any, where: str) -> None:
         raise ValueError(f"{where}: caching must be one of {sorted(_VALID_CACHING)}, got {value!r}")
 
 
+def _validate_effort(value: Any, platform: Any, where: str, *, bulk_role: bool = False) -> None:
+    """``bulk_role``: the table is a ``[roles.<bulk role>]`` one, where ``"none"`` opts out."""
+    if not isinstance(value, str) or value not in _VALID_EFFORT:
+        allowed = sorted(_VALID_EFFORT) + ([EFFORT_OPT_OUT] if bulk_role else [])
+        raise ValueError(f"{where}: effort must be one of {allowed}, got {value!r}")
+    if platform not in EFFORT_PLATFORMS:
+        hint = (
+            f"; remove effort, or if it is inherited from [bulk_reviewer], set "
+            f"effort = {EFFORT_OPT_OUT!r} in this role's table to opt out"
+            if bulk_role
+            else "; remove effort"
+        )
+        raise ValueError(
+            f"{where}: effort is not supported on platform {platform!r} (supported platforms: "
+            f"{sorted(EFFORT_PLATFORMS)}){hint}"
+        )
+
+
 def _validate_model(value: Any, where: str) -> None:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{where}: model must be a non-empty string, got {value!r}")
@@ -547,8 +658,89 @@ def _validate_model_platform_compatibility(platform: str, model: str, where: str
         )
 
 
-def _validate_raw_bench(raw: dict[str, Any]) -> None:
+#: ``effort`` value in a ``[roles.<bulk role>]`` table that opts the role out of an
+#: ``effort`` inherited from ``[bulk_reviewer]`` (a sparse merge cannot clear a key).
+EFFORT_OPT_OUT: Final = "none"
+
+
+def _effective_bulk_table(
+    bulk: dict[str, Any], role_table: dict[str, Any] | None
+) -> dict[str, Any]:
+    """``[bulk_reviewer]`` with a bulk role's own ``[roles.<role>]`` keys layered on top.
+
+    ``effort = "none"`` in the role table drops the inherited effort.
+    """
+    effective = {**bulk, **(role_table or {})}
+    if effective.get("effort") == EFFORT_OPT_OUT:
+        effective.pop("effort")
+    return effective
+
+
+def _validate_bulk_role_table(
+    name: str,
+    role_table: dict[str, Any],
+    bulk: dict[str, Any],
+    *,
+    group_flags: str | None = None,
+) -> None:
+    """Validate a ``[roles.<bulk role>]`` table and the entry it resolves to.
+
+    Unspecified keys inherit from ``[bulk_reviewer]``, so the check runs on the
+    effective (inherited + overridden) values, with messages naming the role.
+    ``group_flags`` (set when ``--specialist-*`` rewrote ``[bulk_reviewer]``) is added to
+    platform/model mismatch errors only, since those are the ones the rewrite can cause.
+    """
+    where = f"[roles.{name}]"
+
+    def mismatch(exc: ValueError) -> ValueError:
+        if group_flags is None:
+            return exc
+        return ValueError(
+            f"{exc} (checked against the final group default: {group_flags}; "
+            f"set platform and model together in {where})"
+        )
+
+    if "prompt_name" in role_table:
+        raise ValueError(
+            f"{where}: prompt_name is not configurable for a bulk reviewer role; "
+            f"{name!r} keeps its built-in prompt ({BULK_ROLE_PROMPTS[name]!r}). "
+            f"Only platform, model, caching and effort can be set"
+        )
+    unknown = set(role_table) - _BULK_ROLE_TABLE_KEYS
+    if unknown:
+        raise ValueError(
+            f"Unknown key(s) in {where}: {sorted(unknown)}. Allowed: {sorted(_BULK_ROLE_TABLE_KEYS)}"
+        )
+    if "platform" in role_table:
+        _validate_platform(role_table["platform"], where)
+        if role_table["platform"] != bulk["platform"] and "model" not in role_table:
+            raise mismatch(
+                ValueError(
+                    f"{where}: platform {role_table['platform']!r} differs from the platform "
+                    f"inherited from [bulk_reviewer] ({bulk['platform']!r}), so model is "
+                    f"required: the inherited model {bulk['model']!r} does not belong to it"
+                )
+            )
+    effective = _effective_bulk_table(bulk, role_table)
+    try:
+        _validate_model_for_platform(effective["platform"], effective["model"], where)
+    except ValueError as exc:
+        raise mismatch(exc) from exc
+    _validate_caching(effective.get("caching", "auto"), where)
+    try:
+        _validate_model_platform_compatibility(effective["platform"], effective["model"], where)
+    except ValueError as exc:
+        raise mismatch(exc) from exc
+    if "effort" in effective:
+        _validate_effort(effective["effort"], effective["platform"], where, bulk_role=True)
+
+
+def _validate_raw_bench(raw: dict[str, Any], *, group_flags: str | None = None) -> None:
     """Validate the fully-merged bench config, raising loudly on any problem.
+
+    Bulk-role tables are checked against the final ``[bulk_reviewer]`` values (after any
+    ``--specialist-*`` rewrite); ``group_flags`` describes that rewrite so a role table
+    that no longer fits it fails with an error naming both the role and the flags.
 
     Runs once at load time (see ``load_bench``) so a misconfiguration
     (typo'd key, unknown platform, dangling prompt_name) is caught before
@@ -579,6 +771,8 @@ def _validate_raw_bench(raw: dict[str, Any]) -> None:
     _validate_model_for_platform(bulk["platform"], bulk["model"], "[bulk_reviewer]")
     _validate_caching(bulk.get("caching", "auto"), "[bulk_reviewer]")
     _validate_model_platform_compatibility(bulk["platform"], bulk["model"], "[bulk_reviewer]")
+    if "effort" in bulk:
+        _validate_effort(bulk["effort"], bulk["platform"], "[bulk_reviewer]")
 
     roles = raw.get("roles", {})
     if not isinstance(roles, dict):
@@ -587,6 +781,9 @@ def _validate_raw_bench(raw: dict[str, Any]) -> None:
         where = f"[roles.{name}]"
         if not isinstance(role_table, dict):
             raise ValueError(f"{where} must be a table")
+        if name in BULK_ROLE_PROMPTS:
+            _validate_bulk_role_table(name, role_table, bulk, group_flags=group_flags)
+            continue
         unknown_role_keys = set(role_table) - _ROLE_KEYS
         if unknown_role_keys:
             raise ValueError(
@@ -595,12 +792,20 @@ def _validate_raw_bench(raw: dict[str, Any]) -> None:
             )
         for required in ("platform", "model", "prompt_name"):
             if required not in role_table:
-                raise ValueError(f"{where} missing required key {required!r}")
+                hint = (
+                    f" ({name!r} is not a bulk reviewer role; the bulk roles that accept a sparse "
+                    f"table are {sorted(BULK_ROLE_PROMPTS)})"
+                    if name.startswith(("specialist-", "system-", "tests-"))
+                    else ""
+                )
+                raise ValueError(f"{where} missing required key {required!r}{hint}")
         _validate_platform(role_table["platform"], where)
         _validate_model_for_platform(role_table["platform"], role_table["model"], where)
         _validate_caching(role_table.get("caching", "auto"), where)
         _validate_prompt_name(role_table["prompt_name"], where)
         _validate_model_platform_compatibility(role_table["platform"], role_table["model"], where)
+        if "effort" in role_table:
+            _validate_effort(role_table["effort"], role_table["platform"], where)
 
     # The bulk bucket's own known prompt names are hardcoded (not
     # TOML-supplied), but validate them too: a packaged/override prompt
@@ -658,8 +863,9 @@ def resolve(role: str, settings: Any = None) -> BenchEntry:
     """
     raw = load_bench(settings=settings)
 
+    roles = raw.get("roles", {})
     if role in BULK_ROLE_PROMPTS:
-        bulk = raw["bulk_reviewer"]
+        bulk = _effective_bulk_table(raw["bulk_reviewer"], roles.get(role))
         _warn_if_not_wired(role)
         return BenchEntry(
             role=role,
@@ -667,9 +873,9 @@ def resolve(role: str, settings: Any = None) -> BenchEntry:
             model=bulk["model"],
             prompt_name=BULK_ROLE_PROMPTS[role],
             caching=bulk.get("caching", "auto"),
+            effort=bulk.get("effort"),
         )
 
-    roles = raw.get("roles", {})
     if role in roles:
         role_table = roles[role]
         _warn_if_not_wired(role)
@@ -679,10 +885,19 @@ def resolve(role: str, settings: Any = None) -> BenchEntry:
             model=role_table["model"],
             prompt_name=role_table["prompt_name"],
             caching=role_table.get("caching", "auto"),
+            effort=role_table.get("effort"),
         )
 
     known = sorted(set(BULK_ROLE_PROMPTS) | set(roles))
     raise ValueError(f"Unknown bench role {role!r}. Known roles: {known}")
+
+
+def resolved_roles(settings: Any = None) -> dict[str, BenchEntry]:
+    """Every wired leaf role's effective :class:`BenchEntry`, keyed by role name.
+
+    Used to report which platform/model/effort each role actually runs on.
+    """
+    return {role: resolve(role, settings=settings) for role in sorted(_WIRED_ROLES)}
 
 
 # ---------------------------------------------------------------------------
@@ -736,7 +951,11 @@ async def _claude_sdk_runner(
 
     model = resolve_model_alias(entry.model)
 
+    # Only passed when configured, so an unset effort leaves the call exactly as before.
+    extra: dict[str, Any] = {"effort": entry.effort} if entry.effort else {}
+
     return await _run_session_isolated(
+        **extra,
         model=model,
         system_prompt=system_prompt,
         user_message=user_message,

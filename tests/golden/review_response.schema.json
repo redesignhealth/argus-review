@@ -190,6 +190,45 @@
       "title": "ReviewHalt",
       "type": "object"
     },
+    "ReviewerModel": {
+      "description": "The configured platform/model/effort for a leaf reviewer role.",
+      "properties": {
+        "effort": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Configured reasoning effort ('low'|'medium'|'high'), None if unset",
+          "title": "Effort"
+        },
+        "model": {
+          "description": "Concrete model id (alias resolved); an opaque id as-is for 'openai-router'",
+          "title": "Model",
+          "type": "string"
+        },
+        "platform": {
+          "description": "Bench platform, e.g. 'claude-sdk' or 'openai-router'",
+          "title": "Platform",
+          "type": "string"
+        }
+      },
+      "required": [
+        "platform",
+        "model"
+      ],
+      "title": "ReviewerModel",
+      "type": "object"
+    },
     "RiskLevel": {
       "description": "Risk classification for the PR.",
       "enum": [
@@ -473,6 +512,14 @@
       "description": "Which review round this is (1 = first review, 2+ = incremental)",
       "title": "Review Round",
       "type": "integer"
+    },
+    "reviewer_models": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ReviewerModel"
+      },
+      "description": "Configured platform/model/effort per leaf reviewer role (bench role name -> setting), resolved from the bench config when the review finished; empty for lite reviews, halts raised before dispatch and when the bench cannot be resolved",
+      "title": "Reviewer Models",
+      "type": "object"
     },
     "risk_level": {
       "$ref": "#/$defs/RiskLevel"

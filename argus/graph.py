@@ -80,6 +80,7 @@ from argus.models import (
     ReviewRequest,
     ReviewResponse,
     ReviewHalt,
+    ReviewerModel,
     RiskLevel,
     ScopeReceipt,
     Severity,
@@ -196,7 +197,25 @@ _MAX_GROUP_FILES = 8
 # ReviewResponse fields the writer/lite-review OpenAI extraction call must
 # never be asked to produce: free-form dicts (not expressible in OpenAI
 # strict-mode schemas) and flags/data the pipeline sets itself, never the LLM.
-_PIPELINE_ONLY_RESPONSE_FIELDS = frozenset({"stage_costs", "stage_seconds", "scope", "halt"})
+_PIPELINE_ONLY_RESPONSE_FIELDS = frozenset(
+    {"stage_costs", "stage_seconds", "scope", "halt", "reviewer_models"}
+)
+# ``$defs`` referenced only by those excluded fields (kept out so the schema sent to the
+# provider stays identical to what it was before the field existed).
+_PIPELINE_ONLY_RESPONSE_DEFS = frozenset({"ReviewerModel"})
+
+
+def _review_response_format() -> dict[str, Any]:
+    """The strict structured-output schema the writer and lite-review extraction send."""
+    from argus.llm.output_models import pydantic_to_response_format
+
+    return pydantic_to_response_format(
+        ReviewResponse,
+        "review_response",
+        exclude=set(_PIPELINE_ONLY_RESPONSE_FIELDS),
+        exclude_defs=set(_PIPELINE_ONLY_RESPONSE_DEFS),
+    )
+
 
 # LangGraph max_concurrency cap passed to graph.ainvoke. Limits how many
 # reviewer nodes run concurrently so the connection pool and Claude API
@@ -1455,7 +1474,6 @@ async def write_review(
     parses it into the structured schema.
     """
     from argus.openai_client import OpenAIClientSync
-    from argus.llm.output_models import pydantic_to_response_format
 
     settings = get_settings()
     prompt = await fetch_prompt("pr-review-writer")
@@ -1476,9 +1494,7 @@ async def write_review(
     # Phase 2: GPT-5.4-mini extracts structured ReviewResponse
     def _extract() -> ReviewResponse:
         oai = OpenAIClientSync(api_key=settings.OPENAI_API_KEY)
-        response_format = pydantic_to_response_format(
-            ReviewResponse, "review_response", exclude=_PIPELINE_ONLY_RESPONSE_FIELDS
-        )
+        response_format = _review_response_format()
         extraction_prompt = (
             "Extract the structured review response from the following code review text. "
             "Parse out ALL fields: verdict, risk_level, findings, prior_feedback, "
@@ -1562,7 +1578,6 @@ async def run_lite_review(
     graph, no specialists.
     """
     from argus.openai_client import OpenAIClientSync
-    from argus.llm.output_models import pydantic_to_response_format
 
     settings = get_settings()
     prompt = await fetch_prompt("pr-review-lite")
@@ -1585,9 +1600,7 @@ async def run_lite_review(
 
     def _extract() -> ReviewResponse:
         oai = OpenAIClientSync(api_key=settings.OPENAI_API_KEY)
-        response_format = pydantic_to_response_format(
-            ReviewResponse, "review_response", exclude=_PIPELINE_ONLY_RESPONSE_FIELDS
-        )
+        response_format = _review_response_format()
         extraction_prompt = (
             "Extract the structured review response from the following lite code review text. "
             "Parse out: verdict, risk_level, review_comment (the full markdown text as-is), "
@@ -3685,10 +3698,19 @@ def _looks_like_missing_schema_object(exc: Exception) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _bulk_reviewer_model_label() -> str | None:
-    """Stored ``subagent_model``: the model the bulk reviewers actually ran on.
+#: Halts raised before any reviewer is dispatched.
+_PRE_DISPATCH_HALT_CODES: frozenset[str] = frozenset(
+    {"scope_split", "scope_unverified", "dispatch_budget_exceeded"}
+)
 
-    Resolved from the same bench entry every bulk reviewer uses. Claude, Gemini
+
+def _bulk_reviewer_model_label() -> str | None:
+    """Stored ``subagent_model``: the model the bulk reviewers are configured to use.
+
+    Resolved from the ``[bulk_reviewer]`` group default, NOT from any one role: when a
+    ``[roles.<bulk role>]`` table gives a role its own model, that role is reported in
+    the per-role ``reviewer_models`` map instead, and this field stays the default the
+    unconfigured bulk roles ran on. Claude, Gemini
     and OpenAI aliases are stored as their concrete model id (the family prefix
     already identifies the provider); a router model id is opaque, so it is
     stored as ``openai-router:<id>``. Returns ``None`` (the column is nullable) if the
@@ -3699,15 +3721,55 @@ def _bulk_reviewer_model_label() -> str | None:
     from argus.llm.models import resolve as resolve_model_alias
 
     try:
-        entry = bench.resolve("system-generalist", settings=get_settings())
-        if entry.platform == bench.ROUTER_PLATFORM:
-            return f"{entry.platform}:{entry.model}"
-        return resolve_model_alias(entry.model)
-    except Exception:  # noqa: BLE001
+        bulk = bench.load_bench(settings=get_settings())["bulk_reviewer"]
+        if bulk["platform"] == bench.ROUTER_PLATFORM:
+            return f"{bulk['platform']}:{bulk['model']}"
+        return resolve_model_alias(bulk["model"])
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+    ):  # bench/config/alias failures
         logger.warning(
             "Could not resolve the bulk reviewer model for the review record", exc_info=True
         )
         return None
+
+
+def _reviewer_models_map() -> dict[str, ReviewerModel]:
+    """Configured platform/model/effort per leaf reviewer role, for the result and record.
+
+    This is the bench configuration in effect when the review finished (resolved from
+    config, not captured at dispatch).
+
+    Model ids follow ``_bulk_reviewer_model_label``: aliases are stored as their concrete
+    id, a router model id as given (its platform is a separate field). Empty if the bench
+    cannot be resolved -- a record, not a gate, and a guess would be worse than nothing.
+    """
+    from argus import bench
+    from argus.llm.models import resolve as resolve_model_alias
+
+    try:
+        out: dict[str, ReviewerModel] = {}
+        for role, entry in bench.resolved_roles(settings=get_settings()).items():
+            model = (
+                entry.model
+                if entry.platform == bench.ROUTER_PLATFORM
+                else resolve_model_alias(entry.model)
+            )
+            out[role] = ReviewerModel(platform=entry.platform, model=model, effort=entry.effort)
+        return out
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+    ):  # bench/config/alias failures
+        logger.warning("Could not resolve the per-role reviewer models", exc_info=True)
+        return {}
 
 
 async def run_review(
@@ -3887,6 +3949,13 @@ async def run_review(
     elapsed = time.monotonic() - pipeline_start
     is_lite = result.get("is_lite", False)
     reviewer_version = "v3-lite" if is_lite else "v3"
+    # Lite reviews and halts raised before dispatch report no reviewer models. Halts
+    # raised after the fan-out (gap_fill_cap_exceeded; degraded_coverage is assigned
+    # below) did run reviewers, so they still report the configured map.
+    halted_before_dispatch = (
+        response.halt is not None and response.halt.code in _PRE_DISPATCH_HALT_CODES
+    )
+    response.reviewer_models = {} if is_lite or halted_before_dispatch else _reviewer_models_map()
 
     # stage_costs is the single source of truth for cost -- do not also sum
     # the per-component costs that fed it (that would double-count).

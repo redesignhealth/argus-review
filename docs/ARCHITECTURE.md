@@ -329,6 +329,14 @@ utilities, framework-native solutions, and better libraries — see
 `docs/CUSTOMIZING_PROMPTS.md` for which parts of that check are generic
 methodology versus Redesign-Health-specific convention.
 
+Each specialist, the system generalists and the tests-and-docs reviewer run on
+the platform and model that the reviewer bench resolves for their role: the
+shared `[bulk_reviewer]` default, or that role's own `[roles.<role>]` override
+(for example a stronger model for `specialist-security` only). The review's
+JSON records the configured platform, model and effort per role in
+`reviewer_models` (empty for lite reviews, halts before dispatch and an
+unresolvable bench). See [`BENCH.md`](BENCH.md).
+
 ## Multi-round iterative review
 
 A full review from scratch on every trigger is the round-1 behavior.

@@ -12,6 +12,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
+from argus.pipeline_models import ReasoningEffort
+
 # ---------------------------------------------------------------------------
 # Enums
 # ---------------------------------------------------------------------------
@@ -236,6 +238,18 @@ class ReviewHalt(BaseModel):
     dispatch_budget: Optional[int] = None
 
 
+class ReviewerModel(BaseModel):
+    """The configured platform/model/effort for a leaf reviewer role."""
+
+    platform: str = Field(description="Bench platform, e.g. 'claude-sdk' or 'openai-router'")
+    model: str = Field(
+        description="Concrete model id (alias resolved); an opaque id as-is for 'openai-router'"
+    )
+    effort: Optional[ReasoningEffort] = Field(
+        None, description="Configured reasoning effort ('low'|'medium'|'high'), None if unset"
+    )
+
+
 class ReviewResponse(BaseModel):
     """POST /review response body."""
 
@@ -298,4 +312,10 @@ class ReviewResponse(BaseModel):
         None,
         description="'sha256:<hex>' of the exact UTF-8 bytes of the supplied diff document "
         "(None for ordinary PR reviews)",
+    )
+    reviewer_models: dict[str, ReviewerModel] = Field(
+        default_factory=dict,
+        description="Configured platform/model/effort per leaf reviewer role (bench role name "
+        "-> setting), resolved from the bench config when the review finished; empty for lite "
+        "reviews, halts raised before dispatch and when the bench cannot be resolved",
     )
