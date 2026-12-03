@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,7 +18,6 @@ from argus.graph import (
     _fetch_scope_manifest,
     _pin_scope_base,
     _node_scope_gate,
-    run_review,
 )
 from argus.models import (
     Finding,
@@ -31,9 +29,8 @@ from argus.models import (
     Verdict,
 )
 from argus.scope import ScopeAssessment, ScopeUnverified
+from tests.run_review_helpers import BASE, HEAD, _run, _scope_dict
 
-HEAD = "a" * 40
-BASE = "b" * 40
 FILES = [
     {"filename": "a.py", "status": "modified", "patch": "@@ x"},
     {"filename": "b.py", "status": "added", "patch": "@@ y"},
@@ -341,11 +338,7 @@ class TestGraphWiring:
 
     def test_scope_and_halt_are_never_llm_generated(self) -> None:
         assert {"scope", "halt"} <= _PIPELINE_ONLY_RESPONSE_FIELDS
-        from argus.llm.output_models import pydantic_to_response_format
-
-        fmt = pydantic_to_response_format(
-            ReviewResponse, "review_response", exclude=_PIPELINE_ONLY_RESPONSE_FIELDS
-        )
+        fmt = graph_mod._review_response_format()
         props = fmt["schema"]["properties"]
         assert "scope" not in props and "halt" not in props
 
@@ -361,43 +354,6 @@ class TestGraphWiring:
 # ---------------------------------------------------------------------------
 # run_review: persistence of halts, receipt requirement, override pin
 # ---------------------------------------------------------------------------
-
-
-def _scope_dict(head: str = HEAD, n: int = 1, override: str | None = None) -> dict[str, Any]:
-    return {
-        "base_sha": BASE,
-        "head_sha": head,
-        "behaviors": [{"title": f"t{i}", "files": [f"f{i}"], "depends_on": []} for i in range(n)],
-        "rationale": "r",
-        "override_reason": override,
-    }
-
-
-async def _run(
-    graph_result: dict[str, Any], **kwargs: Any
-) -> tuple[ReviewResponse, MagicMock, MagicMock]:
-    backend = MagicMock()
-    backend.upsert_completed_row = AsyncMock(return_value=SimpleNamespace(id=None))
-    backend.insert_agent_runs = AsyncMock()
-    graph = AsyncMock()
-    graph.ainvoke.return_value = graph_result
-    wt = MagicMock()
-    wt.__aenter__ = AsyncMock(return_value="/tmp/wt")
-    wt.__aexit__ = AsyncMock(return_value=None)
-    gh = MagicMock()
-    gh.get_pull_request.return_value = {"head_sha": HEAD}
-    with (
-        patch.object(graph_mod, "build_pipeline") as build,
-        patch.object(graph_mod, "validate_history_backend_connectivity", AsyncMock()),
-        patch.object(graph_mod, "get_history_backend", return_value=backend),
-        patch.object(graph_mod, "resolve_history_backend_kind", return_value="sqlite"),
-        patch("argus.github_client.GitHubClient", return_value=gh),
-        patch.object(graph_mod, "provisioned_worktree", return_value=wt),
-    ):
-        build.return_value.__aenter__ = AsyncMock(return_value=graph)
-        build.return_value.__aexit__ = AsyncMock(return_value=None)
-        resp = await run_review(ReviewRequest(repo="org/repo", pr_number=7), **kwargs)
-    return resp, backend, graph
 
 
 def _approve(**over: Any) -> dict[str, Any]:

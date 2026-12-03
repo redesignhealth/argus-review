@@ -227,6 +227,17 @@ class _MockFieldInfo:
         self.description = None
 
 
+def _references_def(node: Any, def_name: str) -> bool:
+    """True if any ``$ref`` under ``node`` points at ``#/$defs/<def_name>``."""
+    if isinstance(node, dict):
+        if node.get("$ref") == f"#/$defs/{def_name}":
+            return True
+        return any(_references_def(v, def_name) for v in node.values())
+    if isinstance(node, list):
+        return any(_references_def(v, def_name) for v in node)
+    return False
+
+
 def pydantic_to_response_format(
     model: type[BaseModel],
     name: str | None = None,
@@ -257,8 +268,20 @@ def pydantic_to_response_format(
     schema = model.model_json_schema()
     for field in exclude or ():
         schema["properties"].pop(field, None)
+    defs = schema.get("$defs", {})
     for def_name in exclude_defs or ():
-        schema.get("$defs", {}).pop(def_name, None)
+        if def_name not in defs:
+            raise ValueError(
+                f"exclude_defs names {def_name!r}, which is not a $defs entry of "
+                f"{model.__name__} (have: {sorted(defs)})"
+            )
+        del defs[def_name]
+    for def_name in exclude_defs or ():
+        if _references_def(schema, def_name):
+            raise ValueError(
+                f"exclude_defs drops {def_name!r}, but a remaining $ref in the "
+                f"{model.__name__} schema still points at it; exclude the referencing field too"
+            )
 
     if strict:
         schema = make_schema_strict(schema)

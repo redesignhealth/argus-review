@@ -71,7 +71,32 @@ def test_strict_checker_catches_a_free_form_map() -> None:
         if isinstance(v, dict)
     )
     strict_full = pydantic_to_response_format(ReviewResponse, "review_response")
-    assert _strict_violations(strict_full["schema"]) != []
+    free_form_maps = {
+        name
+        for name, v in full["schema"]["properties"].items()
+        if isinstance(v, dict) and isinstance(v.get("additionalProperties"), dict)
+    }
+    assert free_form_maps >= {"stage_costs", "stage_seconds", "reviewer_models"}
+    violations = _strict_violations(strict_full["schema"])
+    assert violations
+    # Every violation is a free-form map field, and every free-form map field is caught.
+    assert {v.split(":")[0] for v in violations} == {
+        f"$.properties.{name}" for name in free_form_maps
+    }
+    assert all("free-form object" in v for v in violations)
+
+
+def test_strict_checker_descends_into_any_of_members() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"x": {"anyOf": [{"type": "object"}, {"type": "null"}]}},
+        "required": ["x"],
+        "additionalProperties": False,
+    }
+    assert _strict_violations(schema) == [
+        "$.properties.x.anyOf[0]: additionalProperties is not false",
+        "$.properties.x.anyOf[0]: free-form object (no properties)",
+    ]
 
 
 def test_llm_payload_without_pipeline_fields_validates_with_defaults() -> None:
