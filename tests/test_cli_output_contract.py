@@ -24,6 +24,7 @@ import pytest
 from argus.cli import render_review_output, render_summary_block
 from argus.models import (
     Finding,
+    ReviewerModel,
     ReviewResponse,
     RiskLevel,
     Severity,
@@ -228,6 +229,30 @@ class TestOutputFileContract:
             "If this change is deliberate, update the golden file AND the skill "
             "in lockstep."
         )
+
+    def test_reviewer_models_defaults_to_empty_map_in_the_json(self) -> None:
+        """The per-role model map is additive: absent data serialises as ``{}``."""
+        assert _fixture_response().model_dump(mode="json")["reviewer_models"] == {}
+
+    def test_reviewer_models_json_shape(self) -> None:
+        """``reviewer_models`` maps role name -> {platform, model, effort}."""
+        response = _fixture_response()
+        response.reviewer_models = {
+            "specialist-security": ReviewerModel(
+                platform="claude-sdk", model="claude-opus-5-5", effort="high"
+            ),
+            "specialist-sql": ReviewerModel(platform="gemini", model="gemini-3.8-flash"),
+        }
+        loaded = json.loads(json.dumps(response.model_dump(mode="json")))
+        assert loaded["reviewer_models"] == {
+            "specialist-security": {
+                "platform": "claude-sdk",
+                "model": "claude-opus-5-5",
+                "effort": "high",
+            },
+            "specialist-sql": {"platform": "gemini", "model": "gemini-3.8-flash", "effort": None},
+        }
+        assert ReviewResponse.model_validate(loaded) == response
 
     def test_golden_schema_has_documented_top_level_keys(self) -> None:
         """Sanity check the golden file itself still documents the keys the

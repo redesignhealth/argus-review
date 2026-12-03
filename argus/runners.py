@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from argus import bench
+from argus.bench import ReasoningEffort
 from argus.llm.models import ALIAS_MAP, CLAUDE_DEFAULT, CLAUDE_OPUS
 from claude_agent_sdk import (
     AssistantMessage,
@@ -1371,6 +1372,7 @@ def _run_session_in_subprocess(
     timeout_s: int = _SUBPROCESS_TIMEOUT_S,
     is_system_reviewer_role: bool = False,
     langsmith_parent_headers: dict[str, str] | None = None,
+    effort: ReasoningEffort | None = None,
 ) -> SessionResult:
     """Run a Claude Agent SDK session in a spawned process (clean event loop).
 
@@ -1410,6 +1412,7 @@ def _run_session_in_subprocess(
             label,
             is_system_reviewer_role,
             langsmith_parent_headers,
+            effort,
         ),
     )
     start = datetime.now(timezone.utc)
@@ -1476,6 +1479,7 @@ def _validator_worker(
     label: str,
     is_system_reviewer_role: bool = False,
     langsmith_parent_headers: dict[str, str] | None = None,
+    effort: ReasoningEffort | None = None,
 ) -> None:
     """Worker process: runs _run_claude_session with a fresh event loop."""
     import asyncio as _asyncio
@@ -1564,6 +1568,7 @@ def _validator_worker(
             repo_root=cwd,
             is_system_reviewer_role=is_system_reviewer_role,
             langsmith_extra=langsmith_extra,
+            effort=effort,
         )
         return session
 
@@ -1672,10 +1677,13 @@ async def _run_claude_session(
     repo_root: str | None = None,
     is_system_reviewer_role: bool = False,
     langsmith_extra: LangSmithExtra | None = None,
+    effort: ReasoningEffort | None = None,
 ) -> SessionResult:
     """Run a single ClaudeSDKClient session. Returns a SessionResult with timing and tool metadata.
 
     Args:
+        effort: Optional reasoning effort (``ClaudeAgentOptions.effort``). ``None``
+            leaves the SDK default untouched (today's behaviour).
         langsmith_extra: NOT read by this function's body -- ``@traceable``'s
             own wrapper intercepts this reserved kwarg name before the call
             reaches here (the LangSmith SDK contract; see ``_validator_worker``,
@@ -1886,6 +1894,7 @@ async def _run_claude_session(
         env=dict([settings.anthropic_credential]),
         stderr=_stderr_handler,
         betas=betas,
+        effort=effort,
     )
 
     started_at = datetime.now(timezone.utc)

@@ -661,6 +661,10 @@ async def _run_turns(
                         "instructions": system_prompt,
                         "tools": _TOOL_SCHEMAS,
                     }
+                    if entry.effort:
+                        # Responses API ``reasoning.effort``; only sent when the bench
+                        # configures it, so an unset effort changes nothing.
+                        create_kwargs["reasoning"] = {"effort": entry.effort}
                     if stateless:
                         # A router does not replay the prior response server-side, so
                         # send the full conversation each turn and never chain.

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Per-role models for the bulk reviewers. Each bulk-shaped role (`system-generalist`, `tests-and-docs` and every `specialist-<name>`) can now have its own optional `[roles.<role>]` bench table with any subset of `platform`, `model`, `caching` and `effort`; unspecified keys are inherited from `[bulk_reviewer]`, so existing bench files behave exactly as before. `prompt_name` is rejected there (bulk roles keep their built-in prompt), a role that names a platform other than the inherited one must name a model, and platform/model compatibility, router model id shape and `effort` support are validated per role, with errors that name the role. `--specialist-model` / `--specialist-platform` still set the `[bulk_reviewer]` group default after every file layer, and a role's own table is the more specific choice and wins for that role; one INFO line names the roles where that happens. With `ARGUS_NO_BENCH_OVERRIDES` set no per-role table exists, so the flags apply to every bulk role as before. See `docs/BENCH.md`.
+- Optional `effort` (`low` | `medium` | `high`) for `[bulk_reviewer]` and every role table: sent as `ClaudeAgentOptions.effort` on `claude-sdk` and as `reasoning={"effort": ...}` on `openai-responses` and `openai-router`, and rejected with a clear error on `gemini`, whose thinking control is model-specific. Unset (the default) sends nothing extra.
+- The review result JSON (and the stored `result_json`) gains `reviewer_models`, a map from bench role name to the `platform`, `model` and `effort` that role ran on. It is empty for lite reviews. `subagent_model` is unchanged in shape and stays the `[bulk_reviewer]` group default.
+
 ## [1.0.0] - 2026-12-02
 
 The changed entry on the precheck scanner gate's note and the first fixed entry (on rounds forced to `BLOCKING`) first shipped in 0.5.1, which was tagged without a changelog heading.

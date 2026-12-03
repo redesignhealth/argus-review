@@ -15,17 +15,19 @@ lite-review paths remain bench-independent.
 
 ## Configuration units
 
-The TOML configuration has two kinds of unit. It is not a per-role table for
-every reviewer:
+The TOML configuration has two kinds of unit, and a third, optional way to
+refine the first:
 
-- `[bulk_reviewer]` is one shared platform/model/caching setting for all
-  generalist-shaped reviewers: each system-group reviewer (including gap-fill
-  reviewers), every named specialist, and the tests-and-docs reviewer. These
-  reviewers continue to use their own existing packaged prompt files; only
-  platform, model, and caching are shared.
+- `[bulk_reviewer]` is the shared platform/model/caching (and optional `effort`)
+  default for all generalist-shaped reviewers: each system-group reviewer
+  (including gap-fill reviewers), every named specialist, and the tests-and-docs
+  reviewer. These reviewers continue to use their own existing packaged prompt
+  files; only platform, model, caching and effort are configurable.
 - `[roles.<name>]` configures an individual role independently. The currently
   wired individual roles are `cross-cutting`, `blocking-validator`, and
   `feedback-verifier`. These entries also specify `prompt_name`.
+- `[roles.<bulk role name>]` is an optional, **sparse** per-role override of
+  `[bulk_reviewer]` (see [Per-role models for the bulk reviewers](#per-role-models-for-the-bulk-reviewers)).
 
 All of the leaf roles currently defined by the bench are wired to their runner
 functions. An override for an unknown or future role is validated and emits a
@@ -76,6 +78,8 @@ Valid `platform` values are exactly:
 - `"gemini"`
 - `"openai-responses"`
 - `"openai-router"`
+
+Valid `effort` values are `"low"`, `"medium"` and `"high"`; see [Reasoning effort](#reasoning-effort).
 
 Valid `caching` values are `"auto"` (the default), `"on"`, and `"off"`. However, how caching is handled depends on the platform runner:
 
@@ -160,13 +164,15 @@ The example sets `ARGUS_NO_BENCH_OVERRIDES=1` rather than passing
 does not disable bench override files.
 
 `--specialist-platform` / `ARGUS_SPECIALIST_PLATFORM` is applied after every
-override layer and takes `claude-sdk`, `gemini`, `openai-responses` or
+file layer, sets the `[bulk_reviewer]` group default (see
+[Precedence](#precedence-per-role-tables-and-the-group-flags) for how it
+interacts with per-role tables), and takes `claude-sdk`, `gemini`, `openai-responses` or
 `openai-router`. Without it, `--specialist-model` alone behaves as before (it
 forces `claude-sdk`). With it, `--specialist-model` names the model for the bulk
 reviewers only: the writer, planner, coverage check, cross-cutting reviewer,
 validators and lite-review path keep their direct-provider models. The stored
 `subagent_model` records the model the bulk reviewers ran on
-(`openai-router:<model id>` for a router).
+(`openai-router:<model id>` for a router; see [What a run reports](#what-a-run-reports)).
 
 The router must support tool (function) calling in the Responses format.
 
@@ -212,3 +218,122 @@ All omitted keys fall through and inherit from the default layer. Defining all
 required keys (`platform`, `model`, and `prompt_name`; with `caching` optional
 and defaulting to `"auto"`) is only necessary when configuring a brand-new role
 that does not exist in the packaged default.
+
+## Per-role models for the bulk reviewers
+
+Teams often want a cheaper model on low-risk review topics and a stronger one on
+security or infrastructure. Each bulk-shaped role can be configured on its own
+with a `[roles.<role>]` table. The bulk role names are:
+
+- `system-generalist` (the system-group reviewers, including gap-fill reviewers)
+- `tests-and-docs`
+- `specialist-<name>` for each specialist: `specialist-security`,
+  `specialist-infra`, `specialist-deployment`, `specialist-frontend`,
+  `specialist-llm-patterns`, `specialist-observability`,
+  `specialist-orchestration`, `specialist-slackbot`, `specialist-sql`
+
+A bulk role's table accepts any subset of `platform`, `model`, `caching` and
+`effort`. Every key you leave out is inherited from `[bulk_reviewer]`. Bulk
+roles keep their built-in prompts, so `prompt_name` is rejected with an error.
+The existing checks apply to the effective values of each role (platform/model
+family compatibility, router model id shape, `effort` support), and every error
+names the role (`[roles.specialist-sql]: ...`). If a role names a `platform`
+different from the one it inherits, it must also name a `model`, because the
+inherited model would not belong to the new platform. As with `[bulk_reviewer]`,
+a model-only table infers the platform from the model family (`claude-*`,
+`gemini-*`, `gpt-*`); for `openai-router`, always set `platform` explicitly.
+
+Worked example, `.argus/bench.toml`:
+
+```toml
+# Default for every bulk reviewer: a low-cost model.
+[bulk_reviewer]
+platform = "gemini"
+model    = "gemini-mini"
+
+# Stronger models where a miss costs the most. Everything else, including the
+# system generalists and tests-and-docs, stays on the default above.
+[roles.specialist-security]
+platform = "claude-sdk"
+model    = "claude-opus"
+effort   = "high"
+
+[roles.specialist-infra]
+platform = "claude-sdk"
+model    = "claude-default"
+
+# A different provider for one topic, with its own caching setting.
+[roles.specialist-sql]
+platform = "openai-responses"
+model    = "gpt-mini"
+effort   = "medium"
+```
+
+### Precedence: per-role tables and the group flags
+
+For a bulk role, lowest to highest priority:
+
+1. Packaged `argus/bench_default.toml`.
+2. `~/.config/argus/bench.toml`, then `./.argus/bench.toml`, then the file named
+   by `ARGUS_BENCH_FILE`. Each layer is sparse-merged key by key, for
+   `[bulk_reviewer]` and for each `[roles.<role>]` table alike. Disabled
+   entirely by `ARGUS_NO_BENCH_OVERRIDES`.
+3. `--specialist-model` / `ARGUS_SPECIALIST_MODEL` and `--specialist-platform` /
+   `ARGUS_SPECIALIST_PLATFORM`. These set the `[bulk_reviewer]` group default
+   only, after every file layer. They are the group default the per-role tables
+   inherit from.
+4. The role's own `[roles.<role>]` keys, where set.
+
+So an explicit per-role table is a more specific choice and beats a group flag
+for that role; the flags still decide every bulk role that has no table of its
+own, and keys a table leaves out are inherited from the flagged default. When a
+flag is in use and at least one bulk role's table gives it a different
+platform or model, Argus logs one INFO line naming those roles, for example
+`per-role [roles.<name>] tables still apply to: specialist-security=claude-sdk:claude-opus`.
+To make a flag apply to every bulk role, drop the per-role tables or set
+`ARGUS_NO_BENCH_OVERRIDES=1`, which ignores every bench file (the flags then
+apply to all bulk roles, as before). Note that `ARGUS_SPECIALIST_MODEL` also
+repoints what the `claude-default` alias resolves to (see
+[`--specialist-model` in the README](../README.md#getting-started)), so a role
+table that names `claude-default` follows that model too.
+
+A table in a lower file layer is not erased by a higher layer's
+`[bulk_reviewer]`: a higher layer overrides a role only by naming that role.
+
+### Reasoning effort
+
+`effort` (`"low"`, `"medium"` or `"high"`) is optional in `[bulk_reviewer]` and
+in every role table. Absent means today's behaviour exactly: nothing extra is
+sent to the provider. Where it is set:
+
+| Platform | What Argus sends |
+| --- | --- |
+| `claude-sdk` | `ClaudeAgentOptions(effort=...)` of the pinned Claude Agent SDK |
+| `openai-responses`, `openai-router` | `reasoning={"effort": ...}` on each Responses API request |
+| `gemini` | Not supported: Gemini's thinking control is model-specific (`thinking_level` or `thinking_budget`), so `effort` is rejected with an error naming the role |
+
+Whether a model honours the setting is up to the model: pick a reasoning-capable
+model. `effort` that a role would inherit from `[bulk_reviewer]` while moving to
+`gemini` is rejected too; set it on the roles that want it instead.
+
+### What a run reports
+
+- `subagent_model` (stored with the round) is unchanged and stays the
+  `[bulk_reviewer]` group default, so it is the model the roles without their own
+  table ran on.
+- The result JSON (`-o review.json`, and the stored `result_json`) has a new
+  `reviewer_models` map from bench role name to what that role ran on:
+
+  ```json
+  "reviewer_models": {
+    "specialist-security": {"platform": "claude-sdk", "model": "claude-opus-5-5", "effort": "high"},
+    "specialist-sql": {"platform": "gemini", "model": "gemini-3.8-flash", "effort": null}
+  }
+  ```
+
+  It lists every leaf role (bulk roles and `cross-cutting`, `blocking-validator`,
+  `feedback-verifier`). `model` is the concrete model id; a router model id is
+  reported as given, with `platform` set to `openai-router`. Lite reviews do not
+  use the bench and report an empty map.
+- Per-stage cost and the per-agent run records already carry the model each
+  session actually used, so cost attribution is per role.

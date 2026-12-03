@@ -236,6 +236,18 @@ class ReviewHalt(BaseModel):
     dispatch_budget: Optional[int] = None
 
 
+class ReviewerModel(BaseModel):
+    """The platform/model/effort a leaf reviewer role actually ran on."""
+
+    platform: str = Field(description="Bench platform, e.g. 'claude-sdk' or 'openai-router'")
+    model: str = Field(
+        description="Concrete model id (alias resolved); an opaque id as-is for 'openai-router'"
+    )
+    effort: Optional[str] = Field(
+        None, description="Configured reasoning effort ('low'|'medium'|'high'), None if unset"
+    )
+
+
 class ReviewResponse(BaseModel):
     """POST /review response body."""
 
@@ -298,4 +310,9 @@ class ReviewResponse(BaseModel):
         None,
         description="'sha256:<hex>' of the exact UTF-8 bytes of the supplied diff document "
         "(None for ordinary PR reviews)",
+    )
+    reviewer_models: dict[str, ReviewerModel] = Field(
+        default_factory=dict,
+        description="Resolved platform/model/effort per leaf reviewer role (bench role name "
+        "-> setting); empty for lite reviews, which do not use the bench",
     )

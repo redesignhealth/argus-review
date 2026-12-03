@@ -190,6 +190,40 @@
       "title": "ReviewHalt",
       "type": "object"
     },
+    "ReviewerModel": {
+      "description": "The platform/model/effort a leaf reviewer role actually ran on.",
+      "properties": {
+        "effort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Configured reasoning effort ('low'|'medium'|'high'), None if unset",
+          "title": "Effort"
+        },
+        "model": {
+          "description": "Concrete model id (alias resolved); an opaque id as-is for 'openai-router'",
+          "title": "Model",
+          "type": "string"
+        },
+        "platform": {
+          "description": "Bench platform, e.g. 'claude-sdk' or 'openai-router'",
+          "title": "Platform",
+          "type": "string"
+        }
+      },
+      "required": [
+        "platform",
+        "model"
+      ],
+      "title": "ReviewerModel",
+      "type": "object"
+    },
     "RiskLevel": {
       "description": "Risk classification for the PR.",
       "enum": [
@@ -473,6 +507,14 @@
       "description": "Which review round this is (1 = first review, 2+ = incremental)",
       "title": "Review Round",
       "type": "integer"
+    },
+    "reviewer_models": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ReviewerModel"
+      },
+      "description": "Resolved platform/model/effort per leaf reviewer role (bench role name -> setting); empty for lite reviews, which do not use the bench",
+      "title": "Reviewer Models",
+      "type": "object"
     },
     "risk_level": {
       "$ref": "#/$defs/RiskLevel"

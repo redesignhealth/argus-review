@@ -80,6 +80,7 @@ from argus.models import (
     ReviewRequest,
     ReviewResponse,
     ReviewHalt,
+    ReviewerModel,
     RiskLevel,
     ScopeReceipt,
     Severity,
@@ -3688,7 +3689,10 @@ def _looks_like_missing_schema_object(exc: Exception) -> bool:
 def _bulk_reviewer_model_label() -> str | None:
     """Stored ``subagent_model``: the model the bulk reviewers actually ran on.
 
-    Resolved from the same bench entry every bulk reviewer uses. Claude, Gemini
+    Resolved from the ``[bulk_reviewer]`` group default, NOT from any one role: when a
+    ``[roles.<bulk role>]`` table gives a role its own model, that role is reported in
+    the per-role ``reviewer_models`` map instead, and this field stays the default the
+    unconfigured bulk roles ran on. Claude, Gemini
     and OpenAI aliases are stored as their concrete model id (the family prefix
     already identifies the provider); a router model id is opaque, so it is
     stored as ``openai-router:<id>``. Returns ``None`` (the column is nullable) if the
@@ -3699,15 +3703,40 @@ def _bulk_reviewer_model_label() -> str | None:
     from argus.llm.models import resolve as resolve_model_alias
 
     try:
-        entry = bench.resolve("system-generalist", settings=get_settings())
-        if entry.platform == bench.ROUTER_PLATFORM:
-            return f"{entry.platform}:{entry.model}"
-        return resolve_model_alias(entry.model)
+        bulk = bench.load_bench(settings=get_settings())["bulk_reviewer"]
+        if bulk["platform"] == bench.ROUTER_PLATFORM:
+            return f"{bulk['platform']}:{bulk['model']}"
+        return resolve_model_alias(bulk["model"])
     except Exception:  # noqa: BLE001
         logger.warning(
             "Could not resolve the bulk reviewer model for the review record", exc_info=True
         )
         return None
+
+
+def _reviewer_models_map() -> dict[str, ReviewerModel]:
+    """Resolved platform/model/effort per leaf reviewer role, for the result and record.
+
+    Model ids follow ``_bulk_reviewer_model_label``: aliases are stored as their concrete
+    id, a router model id as given (its platform is a separate field). Empty if the bench
+    cannot be resolved -- a record, not a gate, and a guess would be worse than nothing.
+    """
+    from argus import bench
+    from argus.llm.models import resolve as resolve_model_alias
+
+    try:
+        out: dict[str, ReviewerModel] = {}
+        for role, entry in bench.resolved_roles(settings=get_settings()).items():
+            model = (
+                entry.model
+                if entry.platform == bench.ROUTER_PLATFORM
+                else resolve_model_alias(entry.model)
+            )
+            out[role] = ReviewerModel(platform=entry.platform, model=model, effort=entry.effort)
+        return out
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not resolve the per-role reviewer models", exc_info=True)
+        return {}
 
 
 async def run_review(
@@ -3887,6 +3916,7 @@ async def run_review(
     elapsed = time.monotonic() - pipeline_start
     is_lite = result.get("is_lite", False)
     reviewer_version = "v3-lite" if is_lite else "v3"
+    response.reviewer_models = {} if is_lite else _reviewer_models_map()
 
     # stage_costs is the single source of truth for cost -- do not also sum
     # the per-component costs that fed it (that would double-count).
