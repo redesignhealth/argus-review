@@ -2221,7 +2221,9 @@ def _is_image_tag_bump_only(diff: str) -> bool:
 
 _BENCH_CONFIG_BASENAMES = ("bench.toml",)  # under a .argus/ dir
 _BENCH_CONFIG_EXACT = ("argus/bench_default.toml",)
-_ROUTING_LINE_RE = re.compile(r"\b(?:ARGUS_BENCH_FILE|ARGUS_NO_BENCH_OVERRIDES)\b")
+_ROUTING_LINE_RE = re.compile(
+    r"\b(?:ARGUS_BENCH_FILE|ARGUS_OPERATOR_BENCH_FILE|ARGUS_NO_BENCH_OVERRIDES)\b"
+)
 
 
 def _is_bench_config_path(
@@ -2269,7 +2271,8 @@ def _detect_bench_config_routing_lines(diff: str) -> list[str]:
     """Detect added diff lines that modify bench configuration routing env vars.
 
     Scans for added lines (starting with '+', excluding diff file header '+++')
-    matching \\bARGUS_BENCH_FILE\\b or \\bARGUS_NO_BENCH_OVERRIDES\\b.
+    matching \\bARGUS_BENCH_FILE\\b, \\bARGUS_OPERATOR_BENCH_FILE\\b or
+    \\bARGUS_NO_BENCH_OVERRIDES\\b.
     """
     matches: list[str] = []
     for line in diff.splitlines():

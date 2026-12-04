@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ARGUS_OPERATOR_BENCH_FILE`: an operator-supplied bench overlay (same schema and validation as the other overlays, including `[roles.<role>]` tables) that is applied after every other file layer and, unlike them, is still honoured when `ARGUS_NO_BENCH_OVERRIDES` is set, where it is the only file layer. `ARGUS_BENCH_FILE` is still skipped by that switch. It is read from the process environment only; a set-but-missing, unreadable or invalid file is a hard error naming the variable. Group flags still apply after it and a role's own table still wins for that role. Added diff lines that mention the variable are force-blocked like `ARGUS_BENCH_FILE`. With the variable unset nothing changes. See `docs/BENCH.md`.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

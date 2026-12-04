@@ -53,6 +53,13 @@ opt-out convention), lowest to highest priority:
    on top of everything below it, so it "wins outright" for any key it
    specifies. Raises if the path doesn't exist (the caller explicitly
    asked for it, so a typo should fail loudly, not silently fall through).
+5. ``ARGUS_OPERATOR_BENCH_FILE`` env var -- an operator-supplied file with the
+   same schema and validation, sparse-merged after every other file layer.
+   Unlike layers 2-4 it is honoured even when ``ARGUS_NO_BENCH_OVERRIDES`` is
+   set (then it is the only file layer applied). It is read from the process
+   environment only, never from a settings object or the reviewed repository.
+   A set-but-missing, unreadable or invalid file is a hard error naming the
+   variable; there is no silent fallback.
 
 ``--specialist-platform`` / ``ARGUS_SPECIALIST_PLATFORM`` and
 ``--specialist-model`` / ``ARGUS_SPECIALIST_MODEL`` select the bulk reviewers'
@@ -62,15 +69,18 @@ above and write ``[bulk_reviewer]`` only, so they work with overrides disabled
 inherit from. An explicit ``[roles.<bulk role>]`` platform or model is a more
 specific choice and still wins for that role; one INFO line lists the roles
 where that happens. Net precedence for a bulk role, lowest to highest: packaged
-default ``[bulk_reviewer]`` < user/repo overlays < ``ARGUS_BENCH_FILE`` (each
-sparse-merged, for ``[bulk_reviewer]`` and ``[roles.<role>]`` alike) <
+default ``[bulk_reviewer]`` < user/repo overlays < ``ARGUS_BENCH_FILE`` <
+``ARGUS_OPERATOR_BENCH_FILE`` (each sparse-merged, for ``[bulk_reviewer]`` and
+``[roles.<role>]`` alike) <
 CLI/env group flags (``[bulk_reviewer]`` only) < the role's own
-``[roles.<role>]`` keys, where set. With ``ARGUS_NO_BENCH_OVERRIDES`` no
-per-role table exists, so the flags then apply to every bulk role.
+``[roles.<role>]`` keys, where set. With ``ARGUS_NO_BENCH_OVERRIDES`` and no
+operator file no per-role table exists, so the flags then apply to every bulk
+role.
 
 Setting ``ARGUS_NO_BENCH_OVERRIDES`` truthy skips layers 2-4 and forces
-the packaged default only -- for CI/official runs that must not pick up a
-developer's local override by accident.
+the packaged default only (plus the operator file, layer 5, if one is named)
+-- for CI/official runs that must not pick up a developer's local override by
+accident.
 
 Validation happens once, at load time, not mid-review: unknown top-level
 or per-table TOML keys, an unknown ``platform`` value, an unknown
@@ -305,6 +315,34 @@ def _overlay_layers(settings_or_bench_file: Any = None) -> list[Path]:
     return layers
 
 
+OPERATOR_BENCH_ENV: Final[str] = "ARGUS_OPERATOR_BENCH_FILE"
+
+
+def _operator_bench_file() -> str | None:
+    """The operator overlay path, from the process environment only.
+
+    Deliberately not a ``Settings`` field and never read from an injected settings
+    object: those can be populated from a repo-local ``.env``, and the operator
+    layer must not be steerable by the reviewed repository.
+    """
+    return os.environ.get(OPERATOR_BENCH_ENV) or None
+
+
+def _load_operator_overlay(path_str: str) -> dict[str, Any]:
+    """Read the operator overlay; any failure is a hard error naming the variable."""
+    path = Path(path_str)
+    if not path.is_file():
+        raise ValueError(f"{OPERATOR_BENCH_ENV}={path_str!r} does not exist or is not a file")
+    try:
+        return _load_toml_file(path)
+    except OSError as exc:
+        raise ValueError(f"{OPERATOR_BENCH_ENV}={path_str!r} could not be read: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(
+            f"{OPERATOR_BENCH_ENV}={path_str!r} is not a valid bench file: {exc}"
+        ) from exc
+
+
 def _infer_platforms_for_overlay(overlay: dict[str, Any]) -> dict[str, Any]:
     """Infer the compatible platform for any table that specifies `model` but omits `platform`.
 
@@ -461,6 +499,7 @@ def _load_bench_cached(
     bench_file: str | None,
     specialist_model: str | None,
     specialist_platform: str | None = None,
+    operator_bench_file: str | None = None,
 ) -> dict[str, Any]:
     merged = _load_packaged_default()
 
@@ -473,6 +512,18 @@ def _load_bench_cached(
                     _warn_if_not_wired(role)
             prepared = _infer_platforms_for_overlay(overlay)
             merged = _deep_merge(merged, prepared)
+
+    # The operator overlay is applied last among the file layers and regardless of
+    # no_bench_overrides: it is how a hosted operator supplies per-role tables while
+    # every other file location stays ignored. The path (not its mtime) is part of
+    # the cache key, exactly like ``bench_file``: contents are read once per process.
+    if operator_bench_file:
+        overlay = _load_operator_overlay(operator_bench_file)
+        roles = overlay.get("roles", {})
+        if isinstance(roles, dict):
+            for role in roles:
+                _warn_if_not_wired(role)
+        merged = _deep_merge(merged, _infer_platforms_for_overlay(overlay))
 
     # --specialist-model / ARGUS_SPECIALIST_MODEL is a CLI/env knob that
     # overrides the system reviewer and specialist reviewers. When set,
@@ -564,7 +615,11 @@ def load_bench(settings: Any = None) -> dict[str, Any]:
     """
     no_overrides, bench_file, specialist_model = _resolve_bench_settings(settings)
     return _load_bench_cached(
-        no_overrides, bench_file, specialist_model, _resolve_specialist_platform(settings)
+        no_overrides,
+        bench_file,
+        specialist_model,
+        _resolve_specialist_platform(settings),
+        _operator_bench_file(),
     )
 
 

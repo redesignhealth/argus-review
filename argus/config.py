@@ -168,7 +168,9 @@ class Settings(BaseSettings):
             ``argus.bench`` for the full override search chain.
         ARGUS_NO_BENCH_OVERRIDES: Set truthy to ignore every bench override
             layer (including ``ARGUS_BENCH_FILE``) and force the packaged
-            default bench only. Mirrors ``ARGUS_NO_PROMPT_OVERRIDES``.
+            default bench only. Mirrors ``ARGUS_NO_PROMPT_OVERRIDES``. The one
+            exception is ``ARGUS_OPERATOR_BENCH_FILE`` (read from the process
+            environment only, not a setting), which is still applied.
         ARGUS_GEMINI_CACHE_DIR: Override the directory
             ``argus.gemini_cache.GeminiCacheKeeper`` stores its file-backed
             cache-lifecycle records in. Defaults to
