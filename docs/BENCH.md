@@ -44,22 +44,59 @@ following layers in this order, from lowest to highest priority:
    This means it is relative to the working directory of the `argus` process
    when it runs, not necessarily the repository root.
 4. The file named by `ARGUS_BENCH_FILE`, an explicit override file merged on
-   top of all the others. If this path does not exist or is not a file, Argus
+   top of layers 1–3. If this path does not exist or is not a file, Argus
    raises an error instead of silently ignoring the request.
+5. The file named by `ARGUS_OPERATOR_BENCH_FILE`, an operator-supplied overlay
+   with the same schema and validation, merged after every other file. Unlike
+   layers 2–4 it is **not** skipped by `ARGUS_NO_BENCH_OVERRIDES`. See
+   [Operator bench file](#operator-bench-file).
 
 The standard user and working-directory files are optional and skipped when
 absent. Every overlay is **sparse**: include only the keys you want to change;
 omitted keys fall through to the layer below.
 
 Set `ARGUS_NO_BENCH_OVERRIDES` to a truthy value to skip layers 2–4 and force
-the packaged default only. This is useful for CI or official runs that must
-not accidentally inherit a developer's local configuration.
+the packaged default only (plus layer 5 if `ARGUS_OPERATOR_BENCH_FILE` is set).
+This is useful for CI or official runs that must not accidentally inherit a
+developer's local configuration.
+
+### Operator bench file
+
+A hosted operator that sets `ARGUS_NO_BENCH_OVERRIDES=1` so nothing but the
+packaged defaults and its own flags can affect a review can still supply
+per-role settings (`[roles.<role>]` tables exist only in bench files) by naming
+a file in `ARGUS_OPERATOR_BENCH_FILE`:
+
+```bash
+export ARGUS_NO_BENCH_OVERRIDES=1
+export ARGUS_OPERATOR_BENCH_FILE=/etc/argus/operator-bench.toml
+```
+
+- It uses the same schema and validation as every other overlay and is
+  sparse-merged on top of all other file layers, so it wins over the user-global,
+  repo-local and `ARGUS_BENCH_FILE` files for any key it sets. Role tables merge
+  key by key with lower layers, as for the other overlays.
+- With `ARGUS_NO_BENCH_OVERRIDES` set it is the only file layer applied;
+  `ARGUS_BENCH_FILE`, `~/.config/argus/bench.toml` and `./.argus/bench.toml` stay
+  ignored. With the switch off it is applied in addition to them.
+- A set-but-missing, unreadable or invalid file is a hard error naming the
+  variable, and so is a set-but-empty value. There is no silent fallback.
+- It is read from the real process environment only, never from a settings
+  object or the reviewed repository. A `.env` file cannot supply it: the dotenv
+  loader skips this key and logs a warning, so a `.env` in the working directory
+  (for a review, possibly the reviewed checkout) has no effect on it. If the
+  operator file lives inside the reviewed repository, a PR that edits it is
+  force-blocked like any other bench file. Added diff lines that mention the
+  variable are force-blocked like the other bench routing variables (see below).
+- The file is read once per process and cached by path, like the other layers;
+  restart the process to pick up edits.
+- With the variable unset, nothing changes.
 
 ### PR review guardrail
 
 Any PR that touches a bench configuration file (such as `.argus/bench.toml`
 or `argus/bench_default.toml`) or adds lines modifying bench routing environment
-variables (`ARGUS_BENCH_FILE` or `ARGUS_NO_BENCH_OVERRIDES`) is automatically
+variables (`ARGUS_BENCH_FILE`, `ARGUS_OPERATOR_BENCH_FILE` or `ARGUS_NO_BENCH_OVERRIDES`) is automatically
 and deterministically force-BLOCKED by Argus.
 
 Because the bench configuration selects the LLM platform and model that leaf
@@ -284,6 +321,8 @@ For a bulk role, lowest to highest priority:
    by `ARGUS_BENCH_FILE`. Each layer is sparse-merged key by key, for
    `[bulk_reviewer]` and for each `[roles.<role>]` table alike. Disabled
    entirely by `ARGUS_NO_BENCH_OVERRIDES`.
+   Then the file named by `ARGUS_OPERATOR_BENCH_FILE`, merged the same way
+   after those and applied even when `ARGUS_NO_BENCH_OVERRIDES` is set.
 3. `--specialist-model` / `ARGUS_SPECIALIST_MODEL` and `--specialist-platform` /
    `ARGUS_SPECIALIST_PLATFORM`. These set the `[bulk_reviewer]` group default
    only, after every file layer. They are the group default the per-role tables
@@ -297,8 +336,8 @@ flag is in use and at least one bulk role's table gives it a different
 platform or model, Argus logs one INFO line naming those roles, for example
 `per-role [roles.<name>] tables still apply to: specialist-security=claude-sdk:claude-opus`.
 To make a flag apply to every bulk role, drop the per-role tables or set
-`ARGUS_NO_BENCH_OVERRIDES=1`, which ignores every bench file (the flags then
-apply to all bulk roles, as before). Note that `ARGUS_SPECIALIST_MODEL` also
+`ARGUS_NO_BENCH_OVERRIDES=1`, which ignores every bench file except an
+operator file (with none, the flags apply to all bulk roles, as before). Note that `ARGUS_SPECIALIST_MODEL` also
 repoints what the `claude-default` alias resolves to (see
 [`--specialist-model` in the README](../README.md#getting-started)), so a role
 table that names `claude-default` follows that model too.

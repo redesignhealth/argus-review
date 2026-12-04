@@ -9,13 +9,27 @@ Why this exists:
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 # The strings pydantic treats as True for a bool setting; shared with the CLI so the
 # two truthy checks cannot drift.
 TRUTHY_STRINGS = frozenset({"1", "true", "t", "yes", "y", "on"})
+
+
+# Variables a ``.env`` file may never supply. ``.env`` loading reads whatever file sits in
+# the working directory, which for a review is often the untrusted checkout; these keys
+# configure the operator's own trust boundary and must come from the real process
+# environment only.
+PROTECTED_ENV_KEYS = frozenset({"ARGUS_OPERATOR_BENCH_FILE"})
+
+
+def _is_protected(name: str) -> bool:
+    return name.upper() in PROTECTED_ENV_KEYS
 
 
 def dotenv_disabled() -> bool:
@@ -96,7 +110,7 @@ def load_dotenv_early(
         return None
 
     try:
-        from dotenv import load_dotenv
+        from dotenv import dotenv_values, load_dotenv
     except ImportError:
         return None
 
@@ -104,5 +118,26 @@ def load_dotenv_early(
     if env_path is None:
         return None
 
-    load_dotenv(env_path, override=override)
+    # Load exactly as before (so ``${VAR}`` interpolation and override semantics are
+    # untouched for every other key), then put protected keys back the way the real
+    # environment had them. Names are matched case-insensitively: on Windows
+    # ``os.environ`` ignores case, so an exact match would let a lowercase spelling of
+    # a protected name through. The restore runs in ``finally`` so a load that raises
+    # partway cannot leave a value from the file behind.
+    before = {k: v for k, v in os.environ.items() if _is_protected(k)}
+    try:
+        load_dotenv(env_path, override=override)
+    finally:
+        for key in [k for k in os.environ if _is_protected(k)]:
+            if key not in before:
+                del os.environ[key]
+            elif os.environ[key] != before[key]:
+                os.environ[key] = before[key]
+    for key in dotenv_values(env_path, interpolate=False):
+        if _is_protected(key):
+            logger.warning(
+                "Ignoring %s in %s: this variable is only read from the process environment",
+                key,
+                env_path,
+            )
     return env_path

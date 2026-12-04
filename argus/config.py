@@ -164,11 +164,15 @@ class Settings(BaseSettings):
             proxying). Mirrors ``OPENAI_BASE_URL`` above. Note that GOOGLE_API_KEY
             will be forwarded to whatever endpoint is configured here; point only
             at trusted proxy hosts.
-        ARGUS_BENCH_FILE: Highest-priority bench-config override file. See
-            ``argus.bench`` for the full override search chain.
+        ARGUS_BENCH_FILE: Explicit bench-config override file, applied after the
+            user-global and repo-local files (``ARGUS_OPERATOR_BENCH_FILE``, which
+            is not a setting, is applied after it). See ``argus.bench`` for the
+            full override search chain.
         ARGUS_NO_BENCH_OVERRIDES: Set truthy to ignore every bench override
             layer (including ``ARGUS_BENCH_FILE``) and force the packaged
-            default bench only. Mirrors ``ARGUS_NO_PROMPT_OVERRIDES``.
+            default bench only. Mirrors ``ARGUS_NO_PROMPT_OVERRIDES``. The one
+            exception is ``ARGUS_OPERATOR_BENCH_FILE`` (read from the process
+            environment only, not a setting), which is still applied.
         ARGUS_GEMINI_CACHE_DIR: Override the directory
             ``argus.gemini_cache.GeminiCacheKeeper`` stores its file-backed
             cache-lifecycle records in. Defaults to

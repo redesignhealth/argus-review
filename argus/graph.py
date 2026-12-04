@@ -2221,20 +2221,24 @@ def _is_image_tag_bump_only(diff: str) -> bool:
 
 _BENCH_CONFIG_BASENAMES = ("bench.toml",)  # under a .argus/ dir
 _BENCH_CONFIG_EXACT = ("argus/bench_default.toml",)
-_ROUTING_LINE_RE = re.compile(r"\b(?:ARGUS_BENCH_FILE|ARGUS_NO_BENCH_OVERRIDES)\b")
+_ROUTING_LINE_RE = re.compile(
+    r"\b(?:ARGUS_BENCH_FILE|ARGUS_OPERATOR_BENCH_FILE|ARGUS_NO_BENCH_OVERRIDES)\b"
+)
 
 
 def _is_bench_config_path(
     path: str,
     bench_file_setting: str | None = None,
     worktree_path: str | None = None,
+    operator_bench_file_setting: str | None = None,
 ) -> bool:
     """Return True if path matches an Argus bench configuration file (TECH-6282).
 
     Matches:
     - Root or nested ``.argus/bench.toml`` (monorepo case)
     - Packaged default ``argus/bench_default.toml`` (self-referential repo case)
-    - Any path matching an active ``ARGUS_BENCH_FILE`` setting (if set and pointing inside the repo)
+    - Any path matching an active ``ARGUS_BENCH_FILE`` or ``ARGUS_OPERATOR_BENCH_FILE``
+      setting (if set and pointing inside the repo)
 
     Note: ~/.config/argus/bench.toml is intentionally out of scope because
     it lives outside any repository working tree and cannot appear in a git diff.
@@ -2243,9 +2247,11 @@ def _is_bench_config_path(
         return True
     if path in _BENCH_CONFIG_EXACT or any(path.endswith("/" + p) for p in _BENCH_CONFIG_EXACT):
         return True
-    if bench_file_setting:
+    for setting in (bench_file_setting, operator_bench_file_setting):
+        if not setting:
+            continue
         try:
-            bench_path = Path(bench_file_setting)
+            bench_path = Path(setting)
             if not bench_path.is_absolute():
                 posix = bench_path.as_posix()
                 norm = posix[2:] if posix.startswith("./") else posix
@@ -2269,7 +2275,8 @@ def _detect_bench_config_routing_lines(diff: str) -> list[str]:
     """Detect added diff lines that modify bench configuration routing env vars.
 
     Scans for added lines (starting with '+', excluding diff file header '+++')
-    matching \\bARGUS_BENCH_FILE\\b or \\bARGUS_NO_BENCH_OVERRIDES\\b.
+    matching \\bARGUS_BENCH_FILE\\b, \\bARGUS_OPERATOR_BENCH_FILE\\b or
+    \\bARGUS_NO_BENCH_OVERRIDES\\b.
     """
     matches: list[str] = []
     for line in diff.splitlines():
@@ -2640,6 +2647,9 @@ async def _node_fetch_diff(state: ReviewState, config: RunnableConfig) -> dict[s
             # files the PR itself changes, or the plan fans out over code nobody here wrote.
             diff = filter_diff_for_files(diff, [f.get("filename", "") for f in full_changed_files])
 
+    from argus.bench import operator_bench_file
+
+    operator_bench_setting = operator_bench_file()
     bench_config_changes: list[str] = []
     for f in full_changed_files:
         # Exclude files with status == 'removed' — pure deletion of a bench config is safe
@@ -2650,6 +2660,7 @@ async def _node_fetch_diff(state: ReviewState, config: RunnableConfig) -> dict[s
             filename,
             bench_file_setting=settings.ARGUS_BENCH_FILE,
             worktree_path=worktree_path,
+            operator_bench_file_setting=operator_bench_setting,
         ):
             bench_config_changes.append(filename)
 

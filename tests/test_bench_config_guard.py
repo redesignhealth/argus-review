@@ -163,6 +163,12 @@ class TestDetectBenchConfigRoutingLines:
         diff = "+ARGUS_NO_BENCH_OVERRIDES=1\n"
         assert _detect_bench_config_routing_lines(diff) == ["ARGUS_NO_BENCH_OVERRIDES=1"]
 
+    def test_added_operator_bench_file_line(self) -> None:
+        diff = "+ARGUS_OPERATOR_BENCH_FILE=/etc/argus/bench.toml\n"
+        assert _detect_bench_config_routing_lines(diff) == [
+            "ARGUS_OPERATOR_BENCH_FILE=/etc/argus/bench.toml"
+        ]
+
     def test_removed_routing_lines_do_not_match(self) -> None:
         diff = "-export ARGUS_NO_BENCH_OVERRIDES=1\n-ARGUS_BENCH_FILE=old_bench.toml\n"
         assert _detect_bench_config_routing_lines(diff) == []
