@@ -2230,13 +2230,15 @@ def _is_bench_config_path(
     path: str,
     bench_file_setting: str | None = None,
     worktree_path: str | None = None,
+    operator_bench_file_setting: str | None = None,
 ) -> bool:
     """Return True if path matches an Argus bench configuration file (TECH-6282).
 
     Matches:
     - Root or nested ``.argus/bench.toml`` (monorepo case)
     - Packaged default ``argus/bench_default.toml`` (self-referential repo case)
-    - Any path matching an active ``ARGUS_BENCH_FILE`` setting (if set and pointing inside the repo)
+    - Any path matching an active ``ARGUS_BENCH_FILE`` or ``ARGUS_OPERATOR_BENCH_FILE``
+      setting (if set and pointing inside the repo)
 
     Note: ~/.config/argus/bench.toml is intentionally out of scope because
     it lives outside any repository working tree and cannot appear in a git diff.
@@ -2245,9 +2247,11 @@ def _is_bench_config_path(
         return True
     if path in _BENCH_CONFIG_EXACT or any(path.endswith("/" + p) for p in _BENCH_CONFIG_EXACT):
         return True
-    if bench_file_setting:
+    for setting in (bench_file_setting, operator_bench_file_setting):
+        if not setting:
+            continue
         try:
-            bench_path = Path(bench_file_setting)
+            bench_path = Path(setting)
             if not bench_path.is_absolute():
                 posix = bench_path.as_posix()
                 norm = posix[2:] if posix.startswith("./") else posix
@@ -2653,6 +2657,7 @@ async def _node_fetch_diff(state: ReviewState, config: RunnableConfig) -> dict[s
             filename,
             bench_file_setting=settings.ARGUS_BENCH_FILE,
             worktree_path=worktree_path,
+            operator_bench_file_setting=os.environ.get("ARGUS_OPERATOR_BENCH_FILE") or None,
         ):
             bench_config_changes.append(filename)
 

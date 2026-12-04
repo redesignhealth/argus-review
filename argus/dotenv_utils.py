@@ -9,13 +9,23 @@ Why this exists:
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 # The strings pydantic treats as True for a bool setting; shared with the CLI so the
 # two truthy checks cannot drift.
 TRUTHY_STRINGS = frozenset({"1", "true", "t", "yes", "y", "on"})
+
+
+# Variables a ``.env`` file may never supply. ``.env`` loading reads whatever file sits in
+# the working directory, which for a review is often the untrusted checkout; these keys
+# configure the operator's own trust boundary and must come from the real process
+# environment only.
+PROTECTED_ENV_KEYS = frozenset({"ARGUS_OPERATOR_BENCH_FILE"})
 
 
 def dotenv_disabled() -> bool:
@@ -96,7 +106,7 @@ def load_dotenv_early(
         return None
 
     try:
-        from dotenv import load_dotenv
+        from dotenv import dotenv_values
     except ImportError:
         return None
 
@@ -104,5 +114,17 @@ def load_dotenv_early(
     if env_path is None:
         return None
 
-    load_dotenv(env_path, override=override)
+    # Not ``load_dotenv`` directly: it would copy every key, protected ones included.
+    for key, value in dotenv_values(env_path).items():
+        if value is None:
+            continue
+        if key in PROTECTED_ENV_KEYS:
+            logger.warning(
+                "Ignoring %s in %s: this variable is only read from the process environment",
+                key,
+                env_path,
+            )
+            continue
+        if override or key not in os.environ:
+            os.environ[key] = value
     return env_path

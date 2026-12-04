@@ -257,8 +257,9 @@ model    = "gpt-mini"
 ```
 
 Precedence, lowest to highest: packaged default, user and repo bench files,
-`ARGUS_BENCH_FILE`, `ARGUS_OPERATOR_BENCH_FILE` (an operator file, honoured even
-under `ARGUS_NO_BENCH_OVERRIDES`), the `--specialist-model` / `--specialist-platform` group
+`ARGUS_BENCH_FILE`, `ARGUS_OPERATOR_BENCH_FILE` (an operator file, read from the
+real environment only and honoured even under `ARGUS_NO_BENCH_OVERRIDES`, which
+skips the other bench files), the `--specialist-model` / `--specialist-platform` group
 flags (which set the `[bulk_reviewer]` default), then a role's own table. The
 result JSON gains a `reviewer_models` map of the platform, model and effort each
 role is configured to run on (empty for lite reviews, halts before dispatch and an
@@ -272,6 +273,7 @@ in the working directory (add it to `.gitignore` — never commit it).
 and optional, with comments — copy it to `.env` and fill in what you need.
 Set `ARGUS_NO_DOTENV=1` in the real environment to ignore `.env` files
 entirely (for service workers that run in a directory they do not control).
+`ARGUS_OPERATOR_BENCH_FILE` is never imported from a `.env` regardless.
 
 Three keys are required for a first run:
 

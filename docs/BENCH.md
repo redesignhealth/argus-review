@@ -44,7 +44,7 @@ following layers in this order, from lowest to highest priority:
    This means it is relative to the working directory of the `argus` process
    when it runs, not necessarily the repository root.
 4. The file named by `ARGUS_BENCH_FILE`, an explicit override file merged on
-   top of all the others. If this path does not exist or is not a file, Argus
+   top of layers 1–3. If this path does not exist or is not a file, Argus
    raises an error instead of silently ignoring the request.
 5. The file named by `ARGUS_OPERATOR_BENCH_FILE`, an operator-supplied overlay
    with the same schema and validation, merged after every other file. Unlike
@@ -80,9 +80,13 @@ export ARGUS_OPERATOR_BENCH_FILE=/etc/argus/operator-bench.toml
   `ARGUS_BENCH_FILE`, `~/.config/argus/bench.toml` and `./.argus/bench.toml` stay
   ignored. With the switch off it is applied in addition to them.
 - A set-but-missing, unreadable or invalid file is a hard error naming the
-  variable. There is no silent fallback.
-- It is read from the process environment only, never from a `.env` file, a
-  settings object or the reviewed repository. Added diff lines that mention the
+  variable, and so is a set-but-empty value. There is no silent fallback.
+- It is read from the real process environment only, never from a settings
+  object or the reviewed repository. A `.env` file cannot supply it: the dotenv
+  loader skips this key and logs a warning, so a `.env` in the working directory
+  (for a review, possibly the reviewed checkout) has no effect on it. If the
+  operator file lives inside the reviewed repository, a PR that edits it is
+  force-blocked like any other bench file. Added diff lines that mention the
   variable are force-blocked like the other bench routing variables (see below).
 - The file is read once per process and cached by path, like the other layers;
   restart the process to pick up edits.

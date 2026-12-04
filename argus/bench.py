@@ -322,10 +322,27 @@ def _operator_bench_file() -> str | None:
     """The operator overlay path, from the process environment only.
 
     Deliberately not a ``Settings`` field and never read from an injected settings
-    object: those can be populated from a repo-local ``.env``, and the operator
-    layer must not be steerable by the reviewed repository.
+    object: those can be populated from a repo-local ``.env``. The dotenv loader
+    (:func:`argus.dotenv_utils.load_dotenv_early`) also refuses to import this key
+    into ``os.environ``, so a ``.env`` in the working directory (possibly the
+    reviewed repository) cannot supply it. Unset means no operator layer; set but
+    empty is a templating mistake and fails closed.
     """
-    return os.environ.get(OPERATOR_BENCH_ENV) or None
+    value = os.environ.get(OPERATOR_BENCH_ENV)
+    if value is None:
+        return None
+    if not value.strip():
+        raise ValueError(f"{OPERATOR_BENCH_ENV} is set but empty; unset it or name a bench file")
+    return value
+
+
+def _merge_overlay(merged: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """Sparse-merge one parsed overlay file onto ``merged`` (shared by every file layer)."""
+    roles = overlay.get("roles", {})
+    if isinstance(roles, dict):
+        for role in roles:
+            _warn_if_not_wired(role)
+    return _deep_merge(merged, _infer_platforms_for_overlay(overlay))
 
 
 def _load_operator_overlay(path_str: str) -> dict[str, Any]:
@@ -505,25 +522,16 @@ def _load_bench_cached(
 
     if not no_bench_overrides:
         for layer_path in _overlay_layers(bench_file):
-            overlay = _load_toml_file(layer_path)
-            roles = overlay.get("roles", {})
-            if isinstance(roles, dict):
-                for role in roles:
-                    _warn_if_not_wired(role)
-            prepared = _infer_platforms_for_overlay(overlay)
-            merged = _deep_merge(merged, prepared)
+            merged = _merge_overlay(merged, _load_toml_file(layer_path))
 
     # The operator overlay is applied last among the file layers and regardless of
     # no_bench_overrides: it is how a hosted operator supplies per-role tables while
     # every other file location stays ignored. The path (not its mtime) is part of
     # the cache key, exactly like ``bench_file``: contents are read once per process.
+    without_operator: dict[str, Any] | None = None
     if operator_bench_file:
-        overlay = _load_operator_overlay(operator_bench_file)
-        roles = overlay.get("roles", {})
-        if isinstance(roles, dict):
-            for role in roles:
-                _warn_if_not_wired(role)
-        merged = _deep_merge(merged, _infer_platforms_for_overlay(overlay))
+        without_operator = merged
+        merged = _merge_overlay(merged, _load_operator_overlay(operator_bench_file))
 
     # --specialist-model / ARGUS_SPECIALIST_MODEL is a CLI/env knob that
     # overrides the system reviewer and specialist reviewers. When set,
@@ -560,18 +568,36 @@ def _load_bench_cached(
         merged["bulk_reviewer"]["platform"] = "claude-sdk"
         merged["bulk_reviewer"]["model"] = "claude-default"
 
-    _validate_raw_bench(
-        merged,
-        group_flags=(
-            "--specialist-platform/--specialist-model rewrote [bulk_reviewer] to "
-            f"{_group_default_label(merged['bulk_reviewer'])}"
-            if specialist_platform or specialist_model
-            else None
-        ),
-    )
+    try:
+        _validate_raw_bench(
+            merged,
+            group_flags=(
+                "--specialist-platform/--specialist-model rewrote [bulk_reviewer] to "
+                f"{_group_default_label(merged['bulk_reviewer'])}"
+                if specialist_platform or specialist_model
+                else None
+            ),
+        )
+    except ValueError as exc:
+        # The overlay is sparse, so it cannot be validated alone. Name the variable when
+        # the layers beneath it are valid without it (so the operator file is what broke).
+        if without_operator is not None and _is_valid_raw(without_operator):
+            raise ValueError(
+                f"{OPERATOR_BENCH_ENV}={operator_bench_file!r} produces an invalid bench "
+                f"configuration: {exc}"
+            ) from exc
+        raise
     if (specialist_platform or specialist_model) and bulk_is_table:
         _log_roles_differing_from_group_flags(merged)
     return merged
+
+
+def _is_valid_raw(raw: dict[str, Any]) -> bool:
+    try:
+        _validate_raw_bench(raw)
+    except ValueError:
+        return False
+    return True
 
 
 def _group_default_label(bulk: Any) -> str:
@@ -611,7 +637,10 @@ def load_bench(settings: Any = None) -> dict[str, Any]:
     """Load, merge, and validate the effective bench config.
 
     Cached for the life of the process; call :func:`clear_cache` to force
-    a reload (e.g. in tests, or after mutating ``os.environ``).
+    a reload (e.g. in tests, or after mutating ``os.environ``). The cache is keyed
+    on the settings and on the operator file's path, not its contents: an in-place
+    edit to a bench file (the operator file included) is not picked up within a
+    process, while naming a different operator file is.
     """
     no_overrides, bench_file, specialist_model = _resolve_bench_settings(settings)
     return _load_bench_cached(
