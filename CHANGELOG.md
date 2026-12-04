@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
 ### Added
 
 - `ARGUS_OPERATOR_BENCH_FILE`: an operator-supplied bench overlay (same schema and validation as the other overlays, including `[roles.<role>]` tables) that is applied after every other file layer and, unlike them, is still honoured when `ARGUS_NO_BENCH_OVERRIDES` is set, where it is the only file layer. `ARGUS_BENCH_FILE` is still skipped by that switch. It is read from the process environment only; a set-but-missing, unreadable or invalid file is a hard error naming the variable. Group flags still apply after it and a role's own table still wins for that role. Added diff lines that mention the variable are force-blocked like `ARGUS_BENCH_FILE`. A `.env` file can never supply the variable (the dotenv loader skips it with a warning), and a set-but-empty value is an error. If the operator file is inside the reviewed repository, editing it in a PR is force-blocked. With the variable unset nothing changes. See `docs/BENCH.md`.
@@ -518,7 +520,8 @@ The changed entry on the precheck scanner gate's note and the first fixed entry 
   packaged set.
 - `argus --version`, `argus prompts list`, and `argus prompts export`.
 
-[Unreleased]: https://github.com/redesignhealth/argus-review/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/redesignhealth/argus-review/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/redesignhealth/argus-review/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/redesignhealth/argus-review/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/redesignhealth/argus-review/compare/v0.5.1...v1.0.0
 [0.5.1]: https://github.com/redesignhealth/argus-review/compare/v0.5.0...v0.5.1
