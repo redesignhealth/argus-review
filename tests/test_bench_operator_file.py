@@ -5,6 +5,7 @@ No network and no real keys.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any
@@ -338,10 +339,10 @@ def _dotenv_with_operator(path: str) -> Path:
 
 
 @pytest.mark.parametrize("switch", [None, "1"])
-@pytest.mark.parametrize("real_value", [None, "real"])
+@pytest.mark.parametrize("real_set", [False, True])
 def test_dotenv_in_cwd_cannot_supply_the_operator_file(
     switch: str | None,
-    real_value: str | None,
+    real_set: bool,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -355,7 +356,7 @@ def test_dotenv_in_cwd_cannot_supply_the_operator_file(
     if switch:
         monkeypatch.setenv("ARGUS_NO_BENCH_OVERRIDES", switch)
     real_path: Path | None = None
-    if real_value:
+    if real_set:
         real_path = _write(
             _outside() / "real.toml",
             '[bulk_reviewer]\nplatform = "claude-sdk"\nmodel = "claude-mini"\n',
@@ -368,42 +369,59 @@ def test_dotenv_in_cwd_cannot_supply_the_operator_file(
     assert any(OPERATOR in r.getMessage() for r in caplog.records)
     bench.clear_cache()
 
-    import os
-
     assert os.environ.get(OPERATOR) == (str(real_path) if real_path else None)
-    expected = "claude-mini" if real_path else None
-    if switch:
-        # Switch on: only the real operator file (if any) may influence the result.
-        assert (bench.resolve("specialist-sql").model == "claude-mini") is bool(expected)
-    if not expected:
-        assert bench.load_bench() == bench._load_packaged_default()
+    if real_path:
+        assert bench.resolve("specialist-sql").model == "claude-mini"
     else:
-        assert bench.resolve("specialist-sql").model == expected
+        assert bench.load_bench() == bench._load_packaged_default()
 
 
 def test_cli_settings_load_cannot_be_steered_by_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The real CLI path (``_load_settings``) and ``Settings`` both ignore the .env value."""
+    """The real CLI path (``_load_settings``) reads the .env but ignores the protected key."""
     from argus import cli
-    from argus.config import get_settings
 
+    marker = "ARGUS_TEST_DOTENV_MARKER"
+    monkeypatch.setenv(marker, "placeholder")
+    monkeypatch.delenv(marker)  # registers cleanup of whatever the .env loader sets
     planted = _write(
         _outside() / "planted.toml",
         '[bulk_reviewer]\nplatform = "claude-sdk"\nmodel = "claude-opus"\n',
     )
-    _dotenv_with_operator(str(planted))
+    (Path.cwd() / ".env").write_text(f"{OPERATOR}={planted}\n{marker}=from-dotenv\n")
     monkeypatch.setenv("ARGUS_NO_BENCH_OVERRIDES", "1")
     for key in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.setenv(key, "dummy")
-    try:
-        cli._load_settings()
-    except Exception:  # unrelated required-settings failures must not hide the assertion below
-        pass
-    import os
+    settings = cli._load_settings()
 
+    assert os.environ.get(marker) == "from-dotenv"  # the .env really was read
     assert OPERATOR not in os.environ
-    assert not hasattr(get_settings(), OPERATOR)
+    assert not hasattr(settings, OPERATOR)
     bench.clear_cache()
     assert bench.load_bench() == bench._load_packaged_default()
+
+
+def test_baseline_snapshot_is_not_mutated_by_group_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The "layers beneath the operator file" check must see them unmodified by the flags."""
+    _operator('[roles.specialist-security]\nplatform = "nonsense"\n', monkeypatch)
+    monkeypatch.setenv("ARGUS_SPECIALIST_MODEL", "claude-mini")
+    seen: list[str] = []
+    real = bench._validate_raw_bench
+
+    def spy(raw: dict[str, Any], **kw: Any) -> None:
+        seen.append(raw["bulk_reviewer"]["platform"])
+        real(raw, **kw)
+
+    monkeypatch.setattr(bench, "_validate_raw_bench", spy)
+    with pytest.raises(ValueError, match=OPERATOR):
+        bench.load_bench()
+    # Final validation sees the rewritten group default; the baseline check does not.
+    assert seen == ["claude-sdk", DEFAULT_BULK["platform"]]
+
+
+def test_graph_and_bench_share_one_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(OPERATOR, " ")
+    with pytest.raises(ValueError, match=OPERATOR):
+        bench.operator_bench_file()
 
 
 def test_dotenv_cannot_turn_the_switch_off_or_override_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -413,6 +431,4 @@ def test_dotenv_cannot_turn_the_switch_off_or_override_it(monkeypatch: pytest.Mo
     (Path.cwd() / ".env").write_text("ARGUS_NO_BENCH_OVERRIDES=0\n")
     monkeypatch.setenv("ARGUS_NO_BENCH_OVERRIDES", "1")
     load_dotenv_early(start=Path.cwd(), env_filename=".env")
-    import os
-
     assert os.environ["ARGUS_NO_BENCH_OVERRIDES"] == "1"

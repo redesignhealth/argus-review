@@ -28,6 +28,10 @@ TRUTHY_STRINGS = frozenset({"1", "true", "t", "yes", "y", "on"})
 PROTECTED_ENV_KEYS = frozenset({"ARGUS_OPERATOR_BENCH_FILE"})
 
 
+def _is_protected(name: str) -> bool:
+    return name.upper() in PROTECTED_ENV_KEYS
+
+
 def dotenv_disabled() -> bool:
     """True when ``ARGUS_NO_DOTENV`` is truthy.
 
@@ -106,7 +110,7 @@ def load_dotenv_early(
         return None
 
     try:
-        from dotenv import dotenv_values
+        from dotenv import dotenv_values, load_dotenv
     except ImportError:
         return None
 
@@ -114,17 +118,22 @@ def load_dotenv_early(
     if env_path is None:
         return None
 
-    # Not ``load_dotenv`` directly: it would copy every key, protected ones included.
-    for key, value in dotenv_values(env_path).items():
-        if value is None:
-            continue
-        if key in PROTECTED_ENV_KEYS:
+    # Load exactly as before (so ``${VAR}`` interpolation and override semantics are
+    # untouched for every other key), then put protected keys back the way the real
+    # environment had them. Names are matched case-insensitively because ``os.environ``
+    # is on Windows.
+    before = {k: v for k, v in os.environ.items() if _is_protected(k)}
+    load_dotenv(env_path, override=override)
+    for key in [k for k in os.environ if _is_protected(k)]:
+        if key not in before:
+            del os.environ[key]
+        elif os.environ[key] != before[key]:
+            os.environ[key] = before[key]
+    for key in dotenv_values(env_path, interpolate=False):
+        if _is_protected(key):
             logger.warning(
                 "Ignoring %s in %s: this variable is only read from the process environment",
                 key,
                 env_path,
             )
-            continue
-        if override or key not in os.environ:
-            os.environ[key] = value
     return env_path

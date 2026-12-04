@@ -2647,6 +2647,9 @@ async def _node_fetch_diff(state: ReviewState, config: RunnableConfig) -> dict[s
             # files the PR itself changes, or the plan fans out over code nobody here wrote.
             diff = filter_diff_for_files(diff, [f.get("filename", "") for f in full_changed_files])
 
+    from argus.bench import operator_bench_file
+
+    operator_bench_setting = operator_bench_file()
     bench_config_changes: list[str] = []
     for f in full_changed_files:
         # Exclude files with status == 'removed' — pure deletion of a bench config is safe
@@ -2657,7 +2660,7 @@ async def _node_fetch_diff(state: ReviewState, config: RunnableConfig) -> dict[s
             filename,
             bench_file_setting=settings.ARGUS_BENCH_FILE,
             worktree_path=worktree_path,
-            operator_bench_file_setting=os.environ.get("ARGUS_OPERATOR_BENCH_FILE") or None,
+            operator_bench_file_setting=operator_bench_setting,
         ):
             bench_config_changes.append(filename)
 

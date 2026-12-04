@@ -113,6 +113,7 @@ fail loudly rather than silently having no effect.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -318,7 +319,7 @@ def _overlay_layers(settings_or_bench_file: Any = None) -> list[Path]:
 OPERATOR_BENCH_ENV: Final[str] = "ARGUS_OPERATOR_BENCH_FILE"
 
 
-def _operator_bench_file() -> str | None:
+def operator_bench_file() -> str | None:
     """The operator overlay path, from the process environment only.
 
     Deliberately not a ``Settings`` field and never read from an injected settings
@@ -530,7 +531,7 @@ def _load_bench_cached(
     # the cache key, exactly like ``bench_file``: contents are read once per process.
     without_operator: dict[str, Any] | None = None
     if operator_bench_file:
-        without_operator = merged
+        without_operator = copy.deepcopy(merged)
         merged = _merge_overlay(merged, _load_operator_overlay(operator_bench_file))
 
     # --specialist-model / ARGUS_SPECIALIST_MODEL is a CLI/env knob that
@@ -648,7 +649,7 @@ def load_bench(settings: Any = None) -> dict[str, Any]:
         bench_file,
         specialist_model,
         _resolve_specialist_platform(settings),
-        _operator_bench_file(),
+        operator_bench_file(),
     )
 
 

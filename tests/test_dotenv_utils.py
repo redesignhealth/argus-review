@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -91,3 +92,43 @@ class TestSettingsHonorKillSwitch:
         monkeypatch.setenv("ARGUS_NO_DOTENV", "1")
         monkeypatch.setenv("ARGUS_GEMINI_CACHE_TTL", "42")
         assert Settings().ARGUS_GEMINI_CACHE_TTL == 42
+
+
+def test_interpolation_prefers_the_real_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``${VAR}`` in a .env resolves against the real environment first (override=False)."""
+    (tmp_path / ".env").write_text(
+        "BASE_DOTENV_TEST=from-dotenv\nDATA_DOTENV_TEST=${BASE_DOTENV_TEST}/x\n"
+    )
+    monkeypatch.setenv("BASE_DOTENV_TEST", "from-env")
+    monkeypatch.delenv("DATA_DOTENV_TEST", raising=False)
+    monkeypatch.setenv("DATA_DOTENV_TEST", "x")
+    monkeypatch.delenv("DATA_DOTENV_TEST")  # registers cleanup
+    monkeypatch.delenv("ARGUS_NO_DOTENV", raising=False)
+    load_dotenv_early(start=tmp_path, env_filename=".env")
+    assert os.environ["BASE_DOTENV_TEST"] == "from-env"
+    assert os.environ["DATA_DOTENV_TEST"] == "from-env/x"
+
+
+def test_protected_key_is_matched_case_insensitively(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lower = "argus_operator_bench_file"
+    monkeypatch.setenv(lower, "x")
+    monkeypatch.delenv(lower)  # registers cleanup
+    monkeypatch.delenv("ARGUS_OPERATOR_BENCH_FILE", raising=False)
+    monkeypatch.delenv("ARGUS_NO_DOTENV", raising=False)
+    (tmp_path / ".env").write_text(f"{lower}=/tmp/evil.toml\n")
+    load_dotenv_early(start=tmp_path, env_filename=".env")
+    assert not [k for k in os.environ if k.upper() == "ARGUS_OPERATOR_BENCH_FILE"]
+
+
+def test_protected_key_keeps_its_real_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARGUS_OPERATOR_BENCH_FILE", "/real.toml")
+    monkeypatch.delenv("ARGUS_NO_DOTENV", raising=False)
+    (tmp_path / ".env").write_text("ARGUS_OPERATOR_BENCH_FILE=/evil.toml\n")
+    load_dotenv_early(start=tmp_path, env_filename=".env", override=True)
+    assert os.environ["ARGUS_OPERATOR_BENCH_FILE"] == "/real.toml"
