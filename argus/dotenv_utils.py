@@ -120,15 +120,19 @@ def load_dotenv_early(
 
     # Load exactly as before (so ``${VAR}`` interpolation and override semantics are
     # untouched for every other key), then put protected keys back the way the real
-    # environment had them. Names are matched case-insensitively because ``os.environ``
-    # is on Windows.
+    # environment had them. Names are matched case-insensitively: on Windows
+    # ``os.environ`` ignores case, so an exact match would let a lowercase spelling of
+    # a protected name through. The restore runs in ``finally`` so a load that raises
+    # partway cannot leave a value from the file behind.
     before = {k: v for k, v in os.environ.items() if _is_protected(k)}
-    load_dotenv(env_path, override=override)
-    for key in [k for k in os.environ if _is_protected(k)]:
-        if key not in before:
-            del os.environ[key]
-        elif os.environ[key] != before[key]:
-            os.environ[key] = before[key]
+    try:
+        load_dotenv(env_path, override=override)
+    finally:
+        for key in [k for k in os.environ if _is_protected(k)]:
+            if key not in before:
+                del os.environ[key]
+            elif os.environ[key] != before[key]:
+                os.environ[key] = before[key]
     for key in dotenv_values(env_path, interpolate=False):
         if _is_protected(key):
             logger.warning(
