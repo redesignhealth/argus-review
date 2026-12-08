@@ -79,6 +79,34 @@ class TestRepoPositionalVsFlag:
         assert _resolve_repo(parser, args) == "owner/repo"
 
 
+class TestPrWithShaValidation:
+    def test_pr_with_sha_and_base_ref_is_accepted(self) -> None:
+        parser = _build_parser()
+        args = parser.parse_args(
+            ["review", "owner/repo", "--pr", "42", "--sha", "a" * 40, "--base-ref", "main"]
+        )
+        _validate_review_args(parser, args)  # must not raise
+        assert (args.pr, args.sha, args.base_ref) == (42, "a" * 40, "main")
+
+    def test_pr_with_sha_and_no_base_ref_is_accepted(self) -> None:
+        parser = _build_parser()
+        args = parser.parse_args(["review", "owner/repo", "--pr", "42", "--sha", "a" * 40])
+        _validate_review_args(parser, args)  # must not raise
+
+    def test_post_cannot_present_an_earlier_commit_as_the_prs_review(self) -> None:
+        parser = _build_parser()
+        args = parser.parse_args(
+            ["review", "owner/repo", "--pr", "42", "--sha", "a" * 40, "--post"]
+        )
+        with pytest.raises(SystemExit):
+            _validate_review_args(parser, args)
+
+    def test_pr_alone_still_posts(self) -> None:
+        parser = _build_parser()
+        args = parser.parse_args(["review", "owner/repo", "--pr", "42", "--sha", "", "--post"])
+        _validate_review_args(parser, args)  # an empty --sha is no sha
+
+
 class TestPostShaValidation:
     def test_post_with_sha_and_no_pr_errors(self) -> None:
         parser = _build_parser()

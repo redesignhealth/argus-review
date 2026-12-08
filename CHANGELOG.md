@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `argus review --pr N --sha X` (optionally with `--base-ref B`) reviews an earlier commit of a pull request. The PR number is kept for storage and PR context (description, comments, prior rounds), while the commit decides the diff: the merge base of the PR's base branch (or `--base-ref`, which overrides it) to that commit. `--pr` and `--sha` together were refused before. `--post` is refused in this form, since it would present a review of an earlier commit as the PR's review. If the compare file list is truncated at 300 files, it is not replaced by the PR's current file list (which is not that commit's), so the list stays unconfirmed and the review fails closed. With `--pr` or `--sha` alone nothing changes.
+
 ## [1.2.0] - 2026-12-03
 
 ### Added

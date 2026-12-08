@@ -54,9 +54,11 @@ class Severity(str, Enum):
 class ReviewRequest(BaseModel):
     """POST /review request body.
 
-    Provide either pr_number OR sha (not both). When sha is provided,
-    the base_ref is looked up automatically from the PR's merge-base
-    if pr_number is also 0, or can be supplied explicitly.
+    Provide pr_number, sha with base_ref, or both. With pr_number alone the review covers the
+    PR's current head. With sha alone (and base_ref) it covers that commit with no PR context.
+    With both, the PR number is kept for storage and PR context (description, comments, prior
+    rounds) while the sha decides the diff: the merge base of the base branch (or base_ref, if
+    given) to that commit, for example an earlier commit of the PR.
     """
 
     repo: str = Field(

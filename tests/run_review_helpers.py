@@ -25,7 +25,7 @@ def _scope_dict(head: str = HEAD, n: int = 1, override: str | None = None) -> di
 
 
 async def _run(
-    graph_result: dict[str, Any], **kwargs: Any
+    graph_result: dict[str, Any], *, request: ReviewRequest | None = None, **kwargs: Any
 ) -> tuple[ReviewResponse, MagicMock, MagicMock]:
     backend = MagicMock()
     backend.upsert_completed_row = AsyncMock(return_value=SimpleNamespace(id=None))
@@ -47,5 +47,5 @@ async def _run(
     ):
         build.return_value.__aenter__ = AsyncMock(return_value=graph)
         build.return_value.__aexit__ = AsyncMock(return_value=None)
-        resp = await run_review(ReviewRequest(repo="org/repo", pr_number=7), **kwargs)
+        resp = await run_review(request or ReviewRequest(repo="org/repo", pr_number=7), **kwargs)
     return resp, backend, graph

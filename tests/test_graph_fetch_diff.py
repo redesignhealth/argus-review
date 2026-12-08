@@ -441,6 +441,94 @@ class TestNodeFetchDiffBenchConfig:
         assert result["bench_config_unconfirmed"] is None
 
 
+class TestPrNumberWithSha:
+    """``pr_number`` with ``sha``: the PR is kept for context, the commit decides the diff."""
+
+    PIN = "a" * 40
+    COMMIT = "1234567890abcdef1234567890abcdef12345678"
+    PR_HEAD = "fedcba0987654321fedcba0987654321fedcba09"
+
+    def _gh(self) -> MagicMock:
+        gh = MagicMock()
+        gh.get_pull_request.return_value = {
+            "base_branch": "main",
+            "head_sha": self.PR_HEAD,
+            "body": "PR description",
+        }
+        gh.get_compare_metadata.return_value = {"merge_base_sha": self.PIN}
+        gh.get_compare_diff.return_value = "diff of the commit"
+        return gh
+
+    @pytest.mark.asyncio
+    async def test_the_named_commit_decides_the_diff_and_the_pr_gives_context(self) -> None:
+        gh = self._gh()
+        with patch(_GH_CLIENT_CLASS, return_value=gh):
+            fn = _reload_graph()
+            diff, description, head, base, pinned = await fn(
+                _make_request(pr_number=42, sha=self.COMMIT)
+            )
+        assert (diff, description, head, base, pinned) == (
+            "diff of the commit",
+            "PR description",
+            self.COMMIT,
+            "main",
+            self.PIN,
+        )
+        gh.get_compare_metadata.assert_called_once_with("org/repo", "main", self.COMMIT)
+        gh.get_compare_diff.assert_called_once_with(
+            "org/repo", self.PIN, self.COMMIT, max_lines=5000
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_explicit_base_ref_wins_over_the_prs_base_branch(self) -> None:
+        gh = self._gh()
+        with patch(_GH_CLIENT_CLASS, return_value=gh):
+            fn = _reload_graph()
+            *_, base, _pinned = await fn(
+                _make_request(pr_number=42, sha=self.COMMIT, base_ref="release/1.x")
+            )
+        assert base == "release/1.x"
+        gh.get_compare_metadata.assert_called_once_with("org/repo", "release/1.x", self.COMMIT)
+
+    @pytest.mark.asyncio
+    async def test_a_bad_base_ref_is_refused(self) -> None:
+        gh = self._gh()
+        with patch(_GH_CLIENT_CLASS, return_value=gh):
+            fn = _reload_graph()
+            with pytest.raises(ValueError, match="Invalid base_branch"):
+                await fn(_make_request(pr_number=42, sha=self.COMMIT, base_ref="a/../b"))
+
+    @pytest.mark.asyncio
+    async def test_without_a_sha_the_pr_head_is_still_reviewed(self) -> None:
+        gh = self._gh()
+        with patch(_GH_CLIENT_CLASS, return_value=gh):
+            fn = _reload_graph()
+            _, _, head, _, _ = await fn(_make_request(pr_number=42))
+        assert head == self.PR_HEAD
+
+    @pytest.mark.asyncio
+    async def test_a_truncated_compare_never_borrows_the_prs_current_file_list(self) -> None:
+        """The PR's file list is the PR's current head, not the named commit: fail closed."""
+        from argus.graph import _fetch_full_pr_changed_files
+
+        gh = MagicMock()
+        gh.get_compare_files.return_value = (
+            [{"filename": f"f{i}.py", "status": "modified"} for i in range(300)],
+            True,
+        )
+        with patch(_GH_CLIENT_CLASS, return_value=gh):
+            files, unconfirmed = await _fetch_full_pr_changed_files(
+                _make_request(pr_number=42, sha=self.COMMIT),
+                base_branch="main",
+                head_sha=self.COMMIT,
+                round_diff="diff",
+                prior_sha=None,
+            )
+        gh.get_pr_files.assert_not_called()
+        assert len(files) == 300
+        assert unconfirmed is not None and "exceeded maximum file limit" in unconfirmed
+
+
 class TestPinnedBaseMatchesReceipt:
     """Round-1 and SHA-mode diffs use the merge base pinned once, even if the base branch moves."""
 

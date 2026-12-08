@@ -617,9 +617,15 @@ async def _fetch_pr_diff_and_description(
         if request.pr_number:
             pr_data = gh.get_pull_request(request.repo, request.pr_number)
             base_branch = pr_data["base_branch"]
+            if request.sha and request.base_ref:
+                # An explicit commit of the PR (--pr with --sha): the caller's base ref wins over
+                # the PR's own base branch. The head is the commit (see below).
+                base_branch = request.base_ref
             # Use pre_resolved_head_sha if provided to guarantee worktree == diff SHA.
             head_sha = (
-                pre_resolved_head_sha if pre_resolved_head_sha is not None else pr_data["head_sha"]
+                pre_resolved_head_sha
+                if pre_resolved_head_sha is not None
+                else (request.sha or pr_data["head_sha"])
             )
             description = pr_data.get("body", "") or ""
 
@@ -818,8 +824,15 @@ async def _fetch_full_pr_changed_files(
                             }
                         )
 
-                # If compare hit 300-file cap and we have a PR number, paginate with get_pr_files
-                if is_truncated and request.pr_number and hasattr(gh, "get_pr_files"):
+                # If compare hit 300-file cap and we have a PR number, paginate with get_pr_files.
+                # Not when a commit is named (--pr with --sha): the PR's file list is the PR's
+                # current head, not that commit, so the list stays unconfirmed and fails closed.
+                if (
+                    is_truncated
+                    and request.pr_number
+                    and not request.sha
+                    and hasattr(gh, "get_pr_files")
+                ):
                     try:
                         pr_res = gh.get_pr_files(request.repo, request.pr_number)
                         if isinstance(pr_res, tuple):

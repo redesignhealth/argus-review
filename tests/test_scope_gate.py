@@ -468,6 +468,32 @@ class TestRunReviewHaltAndReceipt:
         )
         assert resp.scope is not None and resp.scope.head_sha == HEAD
 
+    async def test_a_named_commit_of_a_pr_is_the_reviewed_head(self) -> None:
+        """``pr_number`` with ``sha``: the PR is kept, the commit is what the worktree and the
+        expected-head check use, and the PR's own current head is not consulted."""
+        commit = "c" * 40
+        request = ReviewRequest(repo="org/repo", pr_number=7, sha=commit, base_ref="main")
+        resp, _, graph = await _run(
+            {
+                "response": _approve(),
+                "head_sha": commit,
+                "findings": [],
+                "scope": _scope_dict(commit),
+            },
+            request=request,
+            expect_head_sha=commit,
+        )
+        conf = graph.ainvoke.call_args.kwargs["config"]["configurable"]
+        assert conf["head_sha"] == commit
+        sent = graph.ainvoke.call_args.args[0]["request"]
+        assert (sent["pr_number"], sent["sha"]) == (7, commit)
+        assert resp.scope is not None and resp.scope.head_sha == commit
+
+    async def test_a_named_commit_is_not_the_prs_current_head(self) -> None:
+        request = ReviewRequest(repo="org/repo", pr_number=7, sha="c" * 40, base_ref="main")
+        with pytest.raises(ValueError, match="head moved"):
+            await _run({}, request=request, expect_head_sha=HEAD)
+
     async def test_override_pair_is_required(self) -> None:
         with pytest.raises(ValueError, match="together"):
             await _run({}, review_override_sha=HEAD)
