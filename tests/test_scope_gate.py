@@ -374,7 +374,7 @@ def _scope_dict(head: str = HEAD, n: int = 1, override: str | None = None) -> di
 
 
 async def _run(
-    graph_result: dict[str, Any], **kwargs: Any
+    graph_result: dict[str, Any], *, request: ReviewRequest | None = None, **kwargs: Any
 ) -> tuple[ReviewResponse, MagicMock, MagicMock]:
     backend = MagicMock()
     backend.upsert_completed_row = AsyncMock(return_value=SimpleNamespace(id=None))
@@ -396,7 +396,7 @@ async def _run(
     ):
         build.return_value.__aenter__ = AsyncMock(return_value=graph)
         build.return_value.__aexit__ = AsyncMock(return_value=None)
-        resp = await run_review(ReviewRequest(repo="org/repo", pr_number=7), **kwargs)
+        resp = await run_review(request or ReviewRequest(repo="org/repo", pr_number=7), **kwargs)
     return resp, backend, graph
 
 
@@ -511,6 +511,52 @@ class TestRunReviewHaltAndReceipt:
             expect_head_sha=HEAD,
         )
         assert resp.scope is not None and resp.scope.head_sha == HEAD
+
+    async def test_a_named_commit_of_a_pr_is_the_reviewed_head(self) -> None:
+        """``pr_number`` with ``sha``: the PR is kept, the commit is what the worktree and the
+        expected-head check use, and the PR's own current head is not consulted."""
+        commit = "c" * 40
+        request = ReviewRequest(repo="org/repo", pr_number=7, sha=commit, base_ref="main")
+        resp, _, graph = await _run(
+            {
+                "response": _approve(),
+                "head_sha": commit,
+                "findings": [],
+                "scope": _scope_dict(commit),
+            },
+            request=request,
+            expect_head_sha=commit,
+        )
+        conf = graph.ainvoke.call_args.kwargs["config"]["configurable"]
+        assert conf["head_sha"] == commit
+        sent = graph.ainvoke.call_args.args[0]["request"]
+        assert (sent["pr_number"], sent["sha"]) == (7, commit)
+        assert resp.scope is not None and resp.scope.head_sha == commit
+
+    async def test_a_round_at_a_named_commit_carries_the_marker_and_others_do_not(self) -> None:
+        commit = "c" * 40
+        request = ReviewRequest(repo="org/repo", pr_number=7, sha=commit, base_ref="main")
+        resp, backend, _ = await _run(
+            {
+                "response": _approve(),
+                "head_sha": commit,
+                "findings": [],
+                "scope": _scope_dict(commit),
+            },
+            request=request,
+        )
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert resp.named_commit == commit and row.result_json["named_commit"] == commit
+        resp, backend, _ = await _run(
+            {"response": _approve(), "head_sha": HEAD, "findings": [], "scope": _scope_dict()}
+        )
+        row = backend.upsert_completed_row.call_args.kwargs["row"]
+        assert resp.named_commit is None and row.result_json["named_commit"] is None
+
+    async def test_a_named_commit_is_not_the_prs_current_head(self) -> None:
+        request = ReviewRequest(repo="org/repo", pr_number=7, sha="c" * 40, base_ref="main")
+        with pytest.raises(ValueError, match="head moved"):
+            await _run({}, request=request, expect_head_sha=HEAD)
 
     async def test_override_pair_is_required(self) -> None:
         with pytest.raises(ValueError, match="together"):
@@ -760,7 +806,8 @@ def test_postgres_reads_already_filter_null_verdict_without_schema_change() -> N
 
     for query in (sql._SELECT_LATEST_COMPLETED_ROUND_SQL, sql._SELECT_RECENT_ROUNDS_SQL):
         assert "verdict IS NOT NULL" in query
-    assert "verdict IS NOT NULL) AS prior_count" in sql._SELECT_LATEST_COMPLETED_ROUND_SQL
+    assert "verdict IS NOT NULL\n" in sql._SELECT_LATEST_COMPLETED_ROUND_SQL
+    assert ") AS prior_count" in sql._SELECT_LATEST_COMPLETED_ROUND_SQL
 
 
 async def test_http_wire_null_verdict_round_is_skipped_for_latest_and_count(

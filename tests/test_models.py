@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from argus.models import (
     Finding,
     ReviewRequest,
@@ -80,3 +82,18 @@ def test_review_response_blocking() -> None:
     )
     assert resp.verdict == Verdict.BLOCKING
     assert resp.findings[0].severity == Severity.BLOCKING
+
+
+class TestReviewAtANamedCommit:
+    def test_pr_with_sha_is_a_review_at_a_named_commit(self) -> None:
+        sha = "a" * 40
+        assert ReviewRequest(repo="o/r", pr_number=3, sha=sha).at_named_commit is True
+        assert ReviewRequest(repo="o/r", pr_number=3).at_named_commit is False
+        assert ReviewRequest(repo="o/r", sha=sha, base_ref="main").at_named_commit is False
+
+    def test_dismissals_do_not_apply_to_it(self) -> None:
+        with pytest.raises(ValueError, match="named commit"):
+            ReviewRequest(repo="o/r", pr_number=3, sha="a" * 40, dismissals=["B1 -- x"])
+
+    def test_dismissals_still_apply_to_a_pr_review(self) -> None:
+        assert ReviewRequest(repo="o/r", pr_number=3, dismissals=["B1 -- x"]).dismissals

@@ -215,22 +215,27 @@ _SELECT_LATEST_COMPLETED_ROUND_SQL = f"""
     SELECT {_CODE_REVIEW_COLUMNS_SQL}
     FROM code_reviews
     WHERE repo = :repo AND pr_number = :pr_number AND verdict IS NOT NULL
+      AND (result_json IS NULL OR json_extract(result_json, '$.named_commit') IS NULL)
     ORDER BY created_at DESC, rowid DESC
     LIMIT 1
 """
 
+# A round of a pull request reviewed at a named commit carries ``named_commit`` in its result
+# JSON and is never part of the pull request's own history (every read below skips it).
 # Mirrors the correlated subquery in sql.py's _SELECT_LATEST_COMPLETED_ROUND_SQL:
 # same ``verdict IS NOT NULL`` filter, no ``sha IS NOT NULL`` (see sql.py's
 # module docstring on the COALESCE invariant this relies on).
 _COUNT_COMPLETED_SQL = """
     SELECT COUNT(*) AS n FROM code_reviews
     WHERE repo = :repo AND pr_number = :pr_number AND verdict IS NOT NULL
+      AND (result_json IS NULL OR json_extract(result_json, '$.named_commit') IS NULL)
 """
 
 _SELECT_RECENT_ROUNDS_SQL = f"""
     SELECT {_CODE_REVIEW_COLUMNS_SQL}
     FROM code_reviews
     WHERE repo = :repo AND pr_number = :pr_number AND verdict IS NOT NULL
+      AND (result_json IS NULL OR json_extract(result_json, '$.named_commit') IS NULL)
     ORDER BY created_at DESC, rowid DESC
     LIMIT :limit
 """
@@ -239,6 +244,7 @@ _SELECT_RECENT_LITE_ROUNDS_SQL = f"""
     SELECT {_CODE_REVIEW_COLUMNS_SQL}
     FROM code_reviews
     WHERE repo = :repo AND pr_number = :pr_number AND verdict IS NOT NULL
+      AND (result_json IS NULL OR json_extract(result_json, '$.named_commit') IS NULL)
       AND reviewer_version = 'v3-lite'
     ORDER BY created_at DESC, rowid DESC
     LIMIT :limit
