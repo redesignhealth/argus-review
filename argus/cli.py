@@ -324,8 +324,23 @@ def _add_review_args(parser: argparse.ArgumentParser) -> None:
         help="GitHub repo (owner/repo). Mutually exclusive with the positional form.",
     )
     parser.add_argument("--pr", type=int, default=0, help="PR number to review")
-    parser.add_argument("--sha", default=None, help="Specific commit SHA to review")
-    parser.add_argument("--base-ref", default=None, help="Base ref for SHA mode (e.g. 'main')")
+    parser.add_argument(
+        "--sha",
+        default=None,
+        help=(
+            "Specific commit SHA to review. With --pr, the review covers the diff from the "
+            "merge base to this commit (for example an earlier commit of the PR) instead of the "
+            "PR's current head; the PR number is still used for storage and PR context"
+        ),
+    )
+    parser.add_argument(
+        "--base-ref",
+        default=None,
+        help=(
+            "Base ref for SHA mode (e.g. 'main'). With --pr and --sha it overrides the PR's "
+            "own base branch"
+        ),
+    )
     parser.add_argument(
         "--dismiss",
         action="append",
@@ -572,6 +587,11 @@ def _validate_review_args(parser: argparse.ArgumentParser, args: argparse.Namesp
         parser.error("--post/--commit-status are not available with --diff-file (no GitHub writes)")
     if args.post and args.sha and not args.pr:
         parser.error("--post requires --pr (a PR to comment on); --sha alone has nowhere to post")
+    if (args.post or args.commit_status) and args.sha and args.pr:
+        parser.error(
+            "--post and --commit-status cannot be combined with --pr and --sha: the comment or "
+            "status would present a review of a named commit as the PR's review"
+        )
     from argus.scope import validate_expect_head_sha, validate_override
 
     try:
@@ -714,8 +734,6 @@ def _run_review(parser: argparse.ArgumentParser, args: argparse.Namespace) -> No
 
     if not args.pr and not args.sha and not args.diff_file:
         sys.exit("Must provide either --pr, --sha or --diff-file")
-    if args.pr and args.sha:
-        sys.exit("Provide either --pr or --sha, not both")
 
     if args.no_prompt_overrides:
         os.environ["ARGUS_NO_PROMPT_OVERRIDES"] = "1"

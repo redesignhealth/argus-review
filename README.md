@@ -185,6 +185,13 @@ argus review owner/repo --pr 123
 # Review a specific commit against a base ref (no open PR required)
 argus review owner/repo --sha abc123 --base-ref main
 
+# Review a PR at a named commit (for example an earlier commit of it): the diff runs from the
+# merge base to that commit, and the PR number is still used for storage and PR context. It is
+# always a fresh first round whose stored round is never read back as the PR's prior round.
+# --post and --commit-status are refused in this form. The commit is not checked to belong to
+# the PR; check that first if it matters.
+argus review owner/repo --pr 123 --sha abc123
+
 # Write markdown + JSON output
 argus review owner/repo --pr 123 -o review.md
 

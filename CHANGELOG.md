@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `argus review --pr N --sha X` (optionally with `--base-ref B`) reviews a pull request at a named commit. `--pr` and `--sha` together were refused before. The PR number is kept for storage and PR context (description, comments), while the commit decides the diff: the merge base of the PR's base branch (or `--base-ref`, which overrides it) to that commit. The commit is not verified to belong to the PR here; the caller is expected to have checked. With `--pr` or `--sha` alone nothing changes.
+  - It is always a fresh first round: no prior round is read (so a later commit's round cannot scope it or trigger history-rewrite handling), no `/dismiss` comments are read, and `--dismiss` is refused. A halted or failed lookup of history never applies.
+  - Its stored round carries `named_commit` (the commit) in the result JSON, and the built-in SQLite and Postgres history reads (latest round, round count, recent rounds, lite history) skip any round that has it, so it is never read back as the PR's prior round or counted as one of its rounds. A custom storage backend or service must do the same in its latest-round read.
+  - `--post` and `--commit-status` are refused with `--pr` and `--sha`: a comment or status would present a review of a named commit as the PR's review.
+  - A head resolved elsewhere (for example by a calling service) that differs from the named commit is an error, not a replacement.
+  - If the compare file list is truncated at 300 files, it is not replaced by the PR's current file list (which is not that commit's), so the list stays unconfirmed and the review fails closed.
+  - `ReviewResponse` gains `named_commit` (None for every other review); the golden schema is updated.
+
 ## [1.2.0] - 2026-12-03
 
 ### Added

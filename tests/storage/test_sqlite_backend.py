@@ -694,3 +694,88 @@ async def test_db_path_property_preserves_relative_path_string() -> None:
     stored and returned as-is, not resolved to an absolute path."""
     backend = SqliteHistoryBackend(db_path="relative/history.db")
     assert backend.db_path == "relative/history.db"
+
+
+# ---------------------------------------------------------------------------
+# Rounds of a PR reviewed at a named commit are not part of the PR's history
+# ---------------------------------------------------------------------------
+
+
+async def test_a_named_commit_round_is_never_read_as_the_prs_prior_round(tmp_path: Path) -> None:
+    backend = SqliteHistoryBackend(db_path=tmp_path / "named.db")
+    try:
+        ordinary = {"verdict": "BLOCKING", "findings": []}
+        for flow, result, sha, verdict in (
+            ("fr-1", ordinary, "a" * 40, "BLOCKING"),
+            # newer than the ordinary round, at an earlier commit of the PR
+            ("fr-2", {**ordinary, "named_commit": "9" * 40}, "9" * 40, "APPROVE"),
+            (
+                "fr-3",
+                {**ordinary, "named_commit": "8" * 40, "review_round": 1},
+                "8" * 40,
+                "BLOCKING",
+            ),
+        ):
+            await backend.upsert_completed_row(
+                row=CodeReviewRoundIn(
+                    flow_run_id=flow,
+                    repo="org/repo",
+                    pr_number=7,
+                    verdict=verdict,
+                    sha=sha,
+                    result_json=result,
+                    reviewer_version="v3-lite" if flow == "fr-3" else "v3",
+                )
+            )
+        latest = await backend.select_latest_completed_round(repo="org/repo", pr_number=7)
+        assert latest is not None and latest.flow_run_id == "fr-1"
+        assert latest.prior_count == 1  # the two named-commit rounds are not counted
+        recent = await backend.select_recent_rounds(repo="org/repo", pr_number=7, limit=10)
+        assert [r.flow_run_id for r in recent] == ["fr-1"]
+        lite = await backend.select_recent_lite_rounds(repo="org/repo", pr_number=7)
+        assert lite == []
+    finally:
+        await backend.aclose()
+
+
+async def test_a_pr_with_only_named_commit_rounds_has_no_prior_round(tmp_path: Path) -> None:
+    backend = SqliteHistoryBackend(db_path=tmp_path / "only.db")
+    try:
+        await backend.upsert_completed_row(
+            row=CodeReviewRoundIn(
+                flow_run_id="fr-1",
+                repo="org/repo",
+                pr_number=7,
+                verdict="APPROVE",
+                sha="9" * 40,
+                result_json={"named_commit": "9" * 40},
+            )
+        )
+        assert await backend.select_latest_completed_round(repo="org/repo", pr_number=7) is None
+    finally:
+        await backend.aclose()
+
+
+async def test_a_round_without_the_marker_or_without_result_json_is_still_history(
+    tmp_path: Path,
+) -> None:
+    backend = SqliteHistoryBackend(db_path=tmp_path / "plain.db")
+    try:
+        await backend.upsert_completed_row(
+            row=CodeReviewRoundIn(
+                flow_run_id="fr-1", repo="org/repo", pr_number=7, verdict="APPROVE"
+            )
+        )
+        await backend.upsert_completed_row(
+            row=CodeReviewRoundIn(
+                flow_run_id="fr-2",
+                repo="org/repo",
+                pr_number=7,
+                verdict="APPROVE",
+                result_json={"named_commit": None},
+            )
+        )
+        latest = await backend.select_latest_completed_round(repo="org/repo", pr_number=7)
+        assert latest is not None and latest.flow_run_id == "fr-2" and latest.prior_count == 2
+    finally:
+        await backend.aclose()

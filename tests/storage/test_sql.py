@@ -442,3 +442,18 @@ def test_code_review_round_in_forbids_extra_fields() -> None:
 
     with pytest.raises(ValidationError):
         CodeReviewRoundIn(repo="org/repo", pr_number=1, bogus="x")  # type: ignore[call-arg]
+
+
+def test_every_history_read_skips_named_commit_rounds() -> None:
+    """The Postgres statements cannot run here; pin that each history read carries the filter."""
+    from argus.storage import sql
+
+    marker = "result_json ->> 'named_commit' IS NULL"
+    for name in (
+        "_SELECT_LATEST_COMPLETED_ROUND_SQL",
+        "_SELECT_RECENT_ROUNDS_SQL",
+        "_SELECT_RECENT_LITE_ROUNDS_SQL",
+    ):
+        assert marker in getattr(sql, name), name
+    # the latest-round read also filters the count it returns as prior_count
+    assert sql._SELECT_LATEST_COMPLETED_ROUND_SQL.count(marker) == 2

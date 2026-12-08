@@ -73,6 +73,13 @@ The canonical schema is in `schema/*.sql` in this repo. Apply them in order:
   filters on `verdict IS NOT NULL` (Postgres, SQLite, and the HTTP client),
   so a halt never moves the last reviewed SHA or the round count. This needs
   no schema change: migration 011 already made `verdict` nullable.
+- **Rounds at a named commit.** A PR reviewed with `--pr N --sha X` is stored under
+  PR `N` with `named_commit` (the commit) in `result_json`. Every history read
+  (latest round, round count, recent rounds and recent lite rounds) skips a
+  row that has it, so it is never read back as the PR's prior round and never
+  counted as one of its rounds. This needs no schema change. A custom storage
+  service behind the HTTP client must apply the same rule in its latest-round
+  read; the client cannot filter what the service returns.
 - `schema/015_create_agent_runs.sql` — creates `agent_runs`, one row per
   sub-agent per review round, foreign-keyed to `code_reviews.id` with
   `ON DELETE CASCADE`.
