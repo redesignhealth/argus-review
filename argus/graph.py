@@ -196,7 +196,9 @@ _MAX_GROUP_FILES = 8
 # ReviewResponse fields the writer/lite-review OpenAI extraction call must
 # never be asked to produce: free-form dicts (not expressible in OpenAI
 # strict-mode schemas) and flags/data the pipeline sets itself, never the LLM.
-_PIPELINE_ONLY_RESPONSE_FIELDS = frozenset({"stage_costs", "stage_seconds", "scope", "halt"})
+_PIPELINE_ONLY_RESPONSE_FIELDS = frozenset(
+    {"stage_costs", "stage_seconds", "scope", "halt", "named_commit"}
+)
 
 # LangGraph max_concurrency cap passed to graph.ainvoke. Limits how many
 # reviewer nodes run concurrently so the connection pool and Claude API
@@ -598,9 +600,25 @@ async def _fetch_pr_diff_and_description(
         if request.pr_number:
             pr_data = gh.get_pull_request(request.repo, request.pr_number)
             base_branch = pr_data["base_branch"]
+            if request.sha and request.base_ref:
+                # An explicit commit of the PR (--pr with --sha): the caller's base ref wins over
+                # the PR's own base branch. The head is the commit (see below).
+                base_branch = request.base_ref
             # Use pre_resolved_head_sha if provided to guarantee worktree == diff SHA.
+            if (
+                request.sha
+                and pre_resolved_head_sha is not None
+                and pre_resolved_head_sha != request.sha
+            ):
+                # A named commit is never replaced by a head resolved elsewhere.
+                raise ValueError(
+                    f"resolved head {pre_resolved_head_sha[:12]} differs from the named commit "
+                    f"{request.sha[:12]}"
+                )
             head_sha = (
-                pre_resolved_head_sha if pre_resolved_head_sha is not None else pr_data["head_sha"]
+                pre_resolved_head_sha
+                if pre_resolved_head_sha is not None
+                else (request.sha or pr_data["head_sha"])
             )
             description = pr_data.get("body", "") or ""
 
@@ -799,8 +817,15 @@ async def _fetch_full_pr_changed_files(
                             }
                         )
 
-                # If compare hit 300-file cap and we have a PR number, paginate with get_pr_files
-                if is_truncated and request.pr_number and hasattr(gh, "get_pr_files"):
+                # If compare hit 300-file cap and we have a PR number, paginate with get_pr_files.
+                # Not when a commit is named (--pr with --sha): the PR's file list is the PR's
+                # current head, not that commit, so the list stays unconfirmed and fails closed.
+                if (
+                    is_truncated
+                    and request.pr_number
+                    and not request.sha
+                    and hasattr(gh, "get_pr_files")
+                ):
                     try:
                         pr_res = gh.get_pr_files(request.repo, request.pr_number)
                         if isinstance(pr_res, tuple):
@@ -2475,7 +2500,7 @@ async def _node_lite_review(state: ReviewState) -> dict[str, Any]:
     req = ReviewRequest.model_validate(state["request"])
     history_section = ""
     _lite_history_backend_kind = resolve_history_backend_kind()
-    if req.pr_number and _lite_history_backend_kind != "http":
+    if req.pr_number and not req.at_named_commit and _lite_history_backend_kind != "http":
         try:
             backend = get_history_backend()
             lite_rows = await backend.select_recent_lite_rounds(
@@ -2502,7 +2527,7 @@ async def _node_lite_review(state: ReviewState) -> dict[str, Any]:
             raise
         except Exception:  # noqa: BLE001
             logger.error("Failed to build lite round history — skipping section", exc_info=True)
-    elif req.pr_number and _lite_history_backend_kind == "http":
+    elif req.pr_number and not req.at_named_commit and _lite_history_backend_kind == "http":
         logger.info(
             "Lite round history markdown section omitted on HTTP storage path "
             "(select_recent_lite_rounds not implemented in HTTP shim; "
@@ -2554,11 +2579,18 @@ async def _node_fetch_diff(state: ReviewState, config: RunnableConfig) -> dict[s
         diff, description, head_sha = doc.text, SUPPLIED_DIFF_NOTE, doc.head_sha
         base_branch, scope_base_sha = "", doc.base_sha
     else:
-        # Step 0: check for prior review + dismiss commands (parallel)
-        prior, dismissals = await asyncio.gather(
-            _fetch_prior_review(req.repo, req.pr_number),
-            _fetch_dismissed_findings(req.repo, req.pr_number, extra_dismissals=req.dismissals),
-        )
+        # Step 0: check for prior review + dismiss commands (parallel). A review at a named
+        # commit (pr_number with sha) is always a fresh first round: it reads no prior round
+        # (which may belong to a later commit and would trigger history-rewrite handling) and
+        # has no dismissals, since those only act on a prior round's findings.
+        dismissals: list[DismissedFinding]
+        if req.at_named_commit:
+            prior, dismissals = None, []
+        else:
+            prior, dismissals = await asyncio.gather(
+                _fetch_prior_review(req.repo, req.pr_number),
+                _fetch_dismissed_findings(req.repo, req.pr_number, extra_dismissals=req.dismissals),
+            )
 
         # Apply dismissals before scoping the diff — fail loud if matching breaks
         if prior and dismissals:
@@ -3880,6 +3912,7 @@ async def run_review(
         scope = result.get("scope")
         response.scope = ScopeReceipt.model_validate(scope) if scope else None
         response.review_kind = request.review_kind
+        response.named_commit = request.sha if request.at_named_commit else None
         response.diff_digest = supplied.digest if supplied else None
         response.stage_costs = stage_costs()
         response.stage_seconds = stage_seconds()
