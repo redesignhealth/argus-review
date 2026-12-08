@@ -194,11 +194,13 @@ _SELECT_LATEST_COMPLETED_ROUND_SQL = """
            current_stage, created_at,
            (SELECT COUNT(*) FROM review_service.code_reviews
             WHERE repo = :repo AND pr_number = :pr_number
-              AND verdict IS NOT NULL) AS prior_count
+              AND verdict IS NOT NULL
+              AND (result_json IS NULL OR result_json ->> 'named_commit' IS NULL)) AS prior_count
     FROM review_service.code_reviews
     WHERE repo = :repo
       AND pr_number = :pr_number
       AND verdict IS NOT NULL
+      AND (result_json IS NULL OR result_json ->> 'named_commit' IS NULL)
     ORDER BY created_at DESC
     LIMIT 1
 """
@@ -212,6 +214,7 @@ _SELECT_RECENT_ROUNDS_SQL = """
     FROM review_service.code_reviews
     WHERE repo = :repo AND pr_number = :pr_number
       AND verdict IS NOT NULL
+      AND (result_json IS NULL OR result_json ->> 'named_commit' IS NULL)
     ORDER BY created_at DESC
     LIMIT :limit
 """
@@ -353,6 +356,7 @@ _SELECT_RECENT_LITE_ROUNDS_SQL = """
     FROM review_service.code_reviews
     WHERE repo = :repo AND pr_number = :pr_number
       AND verdict IS NOT NULL
+      AND (result_json IS NULL OR result_json ->> 'named_commit' IS NULL)
       AND reviewer_version = 'v3-lite'
     ORDER BY created_at DESC
     LIMIT :limit

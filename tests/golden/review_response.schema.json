@@ -452,6 +452,19 @@
       "title": "Lite Mode",
       "type": "boolean"
     },
+    "named_commit": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The commit reviewed when a pull request was reviewed at a named commit (pr_number with sha), else None. Such a round is stored with this marker and is never read back as the pull request's prior round",
+      "title": "Named Commit"
+    },
     "notes_for_next_round": {
       "anyOf": [
         {

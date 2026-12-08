@@ -93,13 +93,25 @@ class TestPrWithShaValidation:
         args = parser.parse_args(["review", "owner/repo", "--pr", "42", "--sha", "a" * 40])
         _validate_review_args(parser, args)  # must not raise
 
-    def test_post_cannot_present_an_earlier_commit_as_the_prs_review(self) -> None:
+    @pytest.mark.parametrize("flag", ["--post", "--commit-status"])
+    def test_post_and_commit_status_cannot_present_a_named_commit_as_the_prs_review(
+        self, flag: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         parser = _build_parser()
-        args = parser.parse_args(
-            ["review", "owner/repo", "--pr", "42", "--sha", "a" * 40, "--post"]
-        )
+        args = parser.parse_args(["review", "owner/repo", "--pr", "42", "--sha", "a" * 40, flag])
         with pytest.raises(SystemExit):
             _validate_review_args(parser, args)
+        err = capsys.readouterr().err
+        assert "--post and --commit-status cannot be combined with --pr and --sha" in err
+
+    def test_commit_status_with_pr_alone_is_fine(self) -> None:
+        parser = _build_parser()
+        args = parser.parse_args(["review", "owner/repo", "--pr", "42", "--commit-status"])
+        _validate_review_args(parser, args)  # must not raise
+
+    def test_dismissals_are_refused_for_a_named_commit(self) -> None:
+        with pytest.raises(ValueError, match="named commit"):
+            ReviewRequest(repo="owner/repo", pr_number=42, sha="a" * 40, dismissals=["B1 -- x"])
 
     def test_pr_alone_still_posts(self) -> None:
         parser = _build_parser()

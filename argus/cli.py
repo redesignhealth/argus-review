@@ -587,10 +587,10 @@ def _validate_review_args(parser: argparse.ArgumentParser, args: argparse.Namesp
         parser.error("--post/--commit-status are not available with --diff-file (no GitHub writes)")
     if args.post and args.sha and not args.pr:
         parser.error("--post requires --pr (a PR to comment on); --sha alone has nowhere to post")
-    if args.post and args.sha and args.pr:
+    if (args.post or args.commit_status) and args.sha and args.pr:
         parser.error(
-            "--post cannot be combined with --pr and --sha: the comment would present a review "
-            "of an earlier commit as the PR's review"
+            "--post and --commit-status cannot be combined with --pr and --sha: the comment or "
+            "status would present a review of a named commit as the PR's review"
         )
     from argus.scope import validate_expect_head_sha, validate_override
 

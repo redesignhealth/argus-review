@@ -68,11 +68,15 @@ class ReviewRequest(BaseModel):
     )
     pr_number: int = Field(
         0,
-        description="Pull request number to review (0 if using sha mode; must be 0 for a supplied_diff review)",
+        description="Pull request number to review (0 if using sha mode; must be 0 for a supplied_diff "
+        "review). With sha it names the PR a specific commit is reviewed in: used for storage "
+        "and PR context only",
     )
     sha: Optional[str] = Field(
         None,
-        description="Specific commit SHA to review (for v1/v2 comparison testing)",
+        description="Specific commit SHA to review (for v1/v2 comparison testing). With "
+        "pr_number it must be a commit of that PR; the review is then a fresh first round of "
+        "that commit (no prior round, no dismissals) and is not verified to belong to the PR here",
     )
     base_ref: Optional[str] = Field(
         None,
@@ -108,7 +112,14 @@ class ReviewRequest(BaseModel):
             raise ValueError("a supplied_diff review must not carry a pr_number")
         if self.review_kind == "supplied_diff" and self.dismissals:
             raise ValueError("dismissals do not apply to a supplied_diff review")
+        if self.pr_number and self.sha and self.dismissals:
+            raise ValueError("dismissals do not apply to a review at a named commit")
         return self
+
+    @property
+    def at_named_commit(self) -> bool:
+        """True for a pull request reviewed at a named commit (``pr_number`` with ``sha``)."""
+        return bool(self.pr_number and self.sha)
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +320,12 @@ class ReviewResponse(BaseModel):
     )
     review_kind: Literal["pr", "supplied_diff"] = Field(
         "pr", description="'supplied_diff' when the diff was supplied by the caller, else 'pr'"
+    )
+    named_commit: Optional[str] = Field(
+        None,
+        description="The commit reviewed when a pull request was reviewed at a named commit "
+        "(pr_number with sha), else None. Such a round is stored with this marker and is never "
+        "read back as the pull request's prior round",
     )
     diff_digest: Optional[str] = Field(
         None,

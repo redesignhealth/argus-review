@@ -529,6 +529,98 @@ class TestPrNumberWithSha:
         assert unconfirmed is not None and "exceeded maximum file limit" in unconfirmed
 
 
+class TestNamedCommitIsAFreshFirstRound:
+    """``pr_number`` with ``sha``: no prior round, no dismissals, no history-rewrite handling."""
+
+    COMMIT = "1234567890abcdef1234567890abcdef12345678"
+    LATER = "fedcba0987654321fedcba0987654321fedcba09"
+
+    def _prior_row(self, sha: str) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            id="prior-1",
+            sha=sha,
+            prior_count=1,
+            result_json={"verdict": "BLOCKING", "findings": [{"severity": "BLOCKING"}]},
+        )
+
+    async def _run(self, request: ReviewRequest, prior_sha: str, config: dict[str, Any]) -> Any:
+        import importlib
+        import sys
+
+        if "argus.graph" in sys.modules:
+            importlib.reload(sys.modules["argus.graph"])
+        from argus.graph import _node_fetch_diff
+
+        backend = MagicMock()
+        backend.select_latest_completed_round = AsyncMock(return_value=self._prior_row(prior_sha))
+        with (
+            patch("argus.graph.get_history_backend", return_value=backend),
+            patch(
+                "argus.graph._fetch_dismissed_findings", new_callable=AsyncMock, return_value=[]
+            ) as dismissed,
+            patch(
+                "argus.graph._fetch_pr_diff_and_description",
+                new_callable=AsyncMock,
+                return_value=("diff", "desc", self.COMMIT, "main", None),
+            ) as fetch,
+        ):
+            result = await _node_fetch_diff({"request": request.model_dump()}, config)
+        return result, backend, dismissed, fetch
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prior_at", ["later", "same"])
+    async def test_a_prior_round_is_never_read_or_used(self, prior_at: str) -> None:
+        prior_sha = self.LATER if prior_at == "later" else self.COMMIT
+        request = _make_request(pr_number=42, sha=self.COMMIT)
+        result, backend, dismissed, fetch = await self._run(
+            request, prior_sha, {"configurable": {}}
+        )
+        backend.select_latest_completed_round.assert_not_called()
+        dismissed.assert_not_called()
+        assert fetch.call_args.kwargs["prior_sha"] is None
+        assert result["prior_review"] == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prior_at", ["later", "same"])
+    async def test_without_a_named_commit_the_prior_round_is_still_used(
+        self, prior_at: str
+    ) -> None:
+        """The same prior round, with no commit named, is read and scopes the diff."""
+        prior_sha = self.LATER if prior_at == "later" else self.COMMIT
+        request = _make_request(pr_number=42)
+        result, backend, _, fetch = await self._run(request, prior_sha, {"configurable": {}})
+        backend.select_latest_completed_round.assert_awaited_once()
+        assert fetch.call_args.kwargs["prior_sha"] == prior_sha
+        assert result["prior_review"]["reviewed_sha"] == prior_sha
+
+    @pytest.mark.asyncio
+    async def test_a_resolved_head_that_differs_from_the_named_commit_is_refused(self) -> None:
+        gh = MagicMock()
+        gh.get_pull_request.return_value = {"base_branch": "main", "head_sha": self.LATER}
+        with patch(_GH_CLIENT_CLASS, return_value=gh):
+            fn = _reload_graph()
+            with pytest.raises(ValueError, match="differs from the named commit"):
+                await fn(
+                    _make_request(pr_number=42, sha=self.COMMIT),
+                    pre_resolved_head_sha=self.LATER,
+                )
+
+    @pytest.mark.asyncio
+    async def test_a_resolved_head_equal_to_the_named_commit_is_fine(self) -> None:
+        gh = MagicMock()
+        gh.get_pull_request.return_value = {"base_branch": "main", "head_sha": self.LATER}
+        gh.get_compare_metadata.return_value = {"merge_base_sha": "a" * 40}
+        gh.get_compare_diff.return_value = "d"
+        with patch(_GH_CLIENT_CLASS, return_value=gh):
+            fn = _reload_graph()
+            _, _, head, _, _ = await fn(
+                _make_request(pr_number=42, sha=self.COMMIT), pre_resolved_head_sha=self.COMMIT
+            )
+        assert head == self.COMMIT
+
+
 class TestPinnedBaseMatchesReceipt:
     """Round-1 and SHA-mode diffs use the merge base pinned once, even if the base branch moves."""
 
