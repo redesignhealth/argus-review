@@ -1891,7 +1891,11 @@ async def _run_claude_session(
         model=model,
         system_prompt=system_prompt,
         max_turns=_MAX_TURNS_CLAUDE,
-        env=dict([settings.anthropic_credential]),
+        # HIPAA-mode orgs reject experimental beta headers from the CLI itself.
+        env={
+            **dict([settings.anthropic_credential]),
+            "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+        },
         stderr=_stderr_handler,
         betas=betas,
         effort=effort,

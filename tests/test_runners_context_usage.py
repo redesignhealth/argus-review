@@ -549,6 +549,7 @@ class TestContext1mBetaAndStrictMcpConfig:
         mock_options = self._run(CLAUDE_DEFAULT, is_system_reviewer_role=True)
         assert mock_options.call_args.kwargs["betas"] == ["context-1m-2025-08-07"]
         assert mock_options.call_args.kwargs["strict_mcp_config"] is True
+        assert mock_options.call_args.kwargs["env"]["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] == "1"
 
     def test_strict_mcp_config_but_no_beta_for_opus(self) -> None:
         mock_options = self._run(CLAUDE_OPUS, is_system_reviewer_role=False)
