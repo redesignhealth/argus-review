@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-11
+
 ### Added
 
 - `argus review --pr N --sha X` (optionally with `--base-ref B`) reviews a pull request at a named commit. `--pr` and `--sha` together were refused before. The PR number is kept for storage and PR context (description, comments), while the commit decides the diff: the merge base of the PR's base branch (or `--base-ref`, which overrides it) to that commit. The commit is not verified to belong to the PR here; the caller is expected to have checked. With `--pr` or `--sha` alone nothing changes.
@@ -534,7 +536,8 @@ The changed entry on the precheck scanner gate's note and the first fixed entry 
   packaged set.
 - `argus --version`, `argus prompts list`, and `argus prompts export`.
 
-[Unreleased]: https://github.com/redesignhealth/argus-review/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/redesignhealth/argus-review/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/redesignhealth/argus-review/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/redesignhealth/argus-review/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/redesignhealth/argus-review/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/redesignhealth/argus-review/compare/v0.5.1...v1.0.0
