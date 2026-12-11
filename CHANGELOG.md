@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - If the compare file list is truncated at 300 files, it is not replaced by the PR's current file list (which is not that commit's), so the list stays unconfirmed and the review fails closed.
   - `ReviewResponse` gains `named_commit` (None for every other review); the golden schema is updated.
 
+### Fixed
+
+- Claude Code sessions no longer fail with `400 The requested features are not available for HIPAA-configured organizations: context_management` on a HIPAA-configured Anthropic org. Every session Argus starts now passes `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`, which removes Claude Code's experimental beta headers while keeping `claude-code`, `interleaved-thinking`, `effort`, and any explicit `--betas` value, so the system reviewer's `context-1m` beta still works.
+
 ## [1.2.0] - 2026-12-03
 
 ### Added
