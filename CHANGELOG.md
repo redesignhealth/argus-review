@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `claude-agent-sdk` 0.2.168 to 0.2.193, which bundles Claude Code 2.1.346 instead of 2.1.301. Routine upkeep: no other locked package changes, and the SDK's `mcp>=1.23.0` floor is unchanged, so semgrep's exact `mcp==1.23.3` pin still satisfies it.
+
 ## [1.2.1] - 2026-12-11
 
 ### Added

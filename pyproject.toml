@@ -26,9 +26,9 @@ dependencies = [
     # release that bundles CLI 2.1.280 (0.1.81 bundled 2.1.139), but its CLI
     # prints an unrecognized_model warning for claude-sonnet-5-5. 0.2.168
     # bundles CLI 2.1.301, on which both sonnet-5-5 and opus-5-5 were verified
-    # clean. Do not lower the pin below a release bundling >= 2.1.280
-    # (enforced by tests/test_sdk_bundled_cli_version.py).
-    "claude-agent-sdk==0.2.168",
+    # clean. 0.2.193 bundles CLI 2.1.346. Do not lower the pin below a release
+    # bundling >= 2.1.280 (enforced by tests/test_sdk_bundled_cli_version.py).
+    "claude-agent-sdk==0.2.193",
     # LangGraph for pipeline orchestration
     "langgraph>=1.0.10,<2",
     "langgraph-checkpoint-postgres>=2.0.0",
