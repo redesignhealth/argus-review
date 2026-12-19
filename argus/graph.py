@@ -831,6 +831,10 @@ async def _fetch_full_pr_changed_files(
                                 "filename": f.get("filename", ""),
                                 "status": f.get("status", "modified"),
                                 "patch": f.get("patch", ""),
+                                "previous_filename": f.get("previous_filename") or "",
+                                "additions": f.get("additions"),
+                                "deletions": f.get("deletions"),
+                                "changes": f.get("changes"),
                             }
                         )
 
@@ -856,6 +860,12 @@ async def _fetch_full_pr_changed_files(
                                 if isinstance(pf, dict)
                                 else "modified",
                                 "patch": pf.get("patch", "") if isinstance(pf, dict) else "",
+                                "previous_filename": (pf.get("previous_filename") or "")
+                                if isinstance(pf, dict)
+                                else "",
+                                "additions": pf.get("additions") if isinstance(pf, dict) else None,
+                                "deletions": pf.get("deletions") if isinstance(pf, dict) else None,
+                                "changes": pf.get("changes") if isinstance(pf, dict) else None,
                             }
                             for pf in pr_files
                         ]
@@ -2309,6 +2319,31 @@ def _detect_bench_config_routing_lines(diff: str) -> list[str]:
     return matches
 
 
+def _is_content_unchanged_without_patch(f: dict[str, Any]) -> bool:
+    """True when GitHub sent no patch because there is no content change to show.
+
+    A pure rename (``git mv``, ``status == "renamed"``) and a new empty file
+    (``status == "added"``) have no patch even though nothing could hide in them:
+    GitHub reports ``changes == 0`` (and ``additions == deletions == 0``). Such a
+    file is not an unverifiable diff. Every other missing patch (binary,
+    oversized, or counts not reported) still fails closed.
+
+    The bench-config path check runs before this, on the new path, so a rename
+    *into* a bench-config path is still flagged. A rename *away* from a
+    bench-config path is not flagged, for the same reason a ``removed`` bench
+    config is not: the config at the old path stops applying, which only
+    removes bench routing and cannot add it.
+    """
+    status = f.get("status")
+    if status not in ("renamed", "added"):
+        return False
+    counts = (f.get("additions"), f.get("deletions"), f.get("changes"))
+    # Fail closed unless GitHub explicitly reported zero changed lines.
+    if any(not isinstance(c, int) or isinstance(c, bool) for c in counts):
+        return False
+    return counts == (0, 0, 0)
+
+
 async def _is_generated_nodiff_path(worktree_path: str | None, filename: str) -> bool:
     """Return True if the repo itself declares ``filename`` generated/non-diffable.
 
@@ -2700,6 +2735,13 @@ async def _node_fetch_diff(state: ReviewState, config: RunnableConfig) -> dict[s
                 bench_config_changes.append(
                     f"added line modifying bench routing in {filename}: {line}"
                 )
+        elif _is_content_unchanged_without_patch(f):
+            logger.info(
+                "Missing patch content for '%s' ignored for bench-config verification: "
+                "GitHub reports a %s with no changed lines",
+                filename,
+                "pure rename" if f.get("status") == "renamed" else "new empty file",
+            )
         elif await _is_generated_nodiff_path(worktree_path, filename):
             logger.info(
                 "Missing patch content for '%s' ignored for bench-config verification: "
