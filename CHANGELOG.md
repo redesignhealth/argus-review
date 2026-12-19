@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A round 2+ no longer stores `APPROVE` while a BLOCKING finding from the prior round is not shown resolved. The verdict was typed from the writer's findings alone, so an empty commit over a BLOCKING head (an empty `prior..head` diff) or a verifier that failed open could store `APPROVE` beside the unfixed finding. A prior BLOCKING left after dismissals now counts as open unless the verifier reported it `RESOLVED`; the round becomes `BLOCKING`, carries each open finding as a finding, and says so in its comment. A round that fixed the finding, or whose finding was dismissed, is unchanged.
+
 ## [1.2.1] - 2026-12-11
 
 ### Added

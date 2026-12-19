@@ -121,6 +121,7 @@ from argus.pipeline_models import (
     SystemGroup,
     SystemReviewResult,
     ValidationVerdict,
+    VerificationStatus,
 )
 from argus.prompts_runtime import fetch_prompt
 from argus.runners import (
@@ -1891,6 +1892,45 @@ async def _node_precheck_fail(state: ReviewState) -> dict[str, Any]:
         preflight_reason="deterministic precheck fast-fail (verified rule hit, no LLM spend)",
     )
     return {"response": response.model_dump()}
+
+
+def _hold_open_blockings(response: ReviewResponse, result: dict[str, Any]) -> None:
+    """Keep a round 2+ off APPROVE while a prior BLOCKING is not shown RESOLVED (TECH-12247).
+
+    The verdict is typed from the writer's findings alone, so a writer that approves an empty ``prior..head`` diff (an empty commit),
+    or a verifier that failed open, would store APPROVE beside a BLOCKING nobody fixed. A prior BLOCKING left after dismissals counts as
+    open unless the verifier reported it RESOLVED; each open one comes back as a finding.
+    """
+    prior_data = result.get("prior_review")
+    if response.verdict != Verdict.APPROVE or response.halt is not None or not prior_data:
+        return
+    prior = PriorReviewContext.model_validate(prior_data)
+    verification = FeedbackVerificationResult.model_validate(result.get("verification") or {})
+    resolved = {
+        i.prior_finding.description
+        for i in verification.items
+        if i.status == VerificationStatus.RESOLVED
+    }
+    still_open = [
+        f for f in prior.findings if f.severity == "BLOCKING" and f.description not in resolved
+    ]
+    if not still_open:
+        return
+    response.verdict = Verdict.BLOCKING
+    response.findings.extend(
+        Finding(
+            severity=Severity.BLOCKING,
+            category=f.category or "code-correctness",
+            file=f.file,
+            line=f.line,
+            description=f"Prior BLOCKING not shown resolved this round: {f.description}",
+        )
+        for f in still_open
+    )
+    response.review_comment += (
+        f"\n\n**Verdict changed to BLOCKING**: {len(still_open)} BLOCKING finding(s) from the prior round "
+        "were not verified as resolved."
+    )
 
 
 def _halt_update(state: ReviewState, code: Any, detail: str, **kwargs: Any) -> dict[str, Any]:
@@ -3985,6 +4025,7 @@ async def run_review(
         response.review_kind = request.review_kind
         response.named_commit = request.sha if request.at_named_commit else None
         response.diff_digest = supplied.digest if supplied else None
+        _hold_open_blockings(response, result)
         response.stage_costs = stage_costs()
         response.stage_seconds = stage_seconds()
 
