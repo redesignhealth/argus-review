@@ -532,6 +532,11 @@ class GitHubClient:
                         "status": f.get("status", "modified"),
                         "patch": f.get("patch", ""),
                         "previous_filename": f.get("previous_filename", ""),
+                        # Line counts let the bench-config guard tell a pure rename or an
+                        # empty new file (no patch, nothing changed) from a missing patch.
+                        "additions": f.get("additions"),
+                        "deletions": f.get("deletions"),
+                        "changes": f.get("changes"),
                     }
                 )
         return results, is_truncated
@@ -573,6 +578,11 @@ class GitHubClient:
                         "status": f.get("status", "modified"),
                         "patch": f.get("patch", ""),
                         "previous_filename": f.get("previous_filename", ""),
+                        # Line counts let the bench-config guard tell a pure rename or an
+                        # empty new file (no patch, nothing changed) from a missing patch.
+                        "additions": f.get("additions"),
+                        "deletions": f.get("deletions"),
+                        "changes": f.get("changes"),
                     }
                 )
         return results, is_truncated

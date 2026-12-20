@@ -831,6 +831,10 @@ async def _fetch_full_pr_changed_files(
                                 "filename": f.get("filename", ""),
                                 "status": f.get("status", "modified"),
                                 "patch": f.get("patch", ""),
+                                "previous_filename": f.get("previous_filename") or "",
+                                "additions": f.get("additions"),
+                                "deletions": f.get("deletions"),
+                                "changes": f.get("changes"),
                             }
                         )
 
@@ -856,6 +860,12 @@ async def _fetch_full_pr_changed_files(
                                 if isinstance(pf, dict)
                                 else "modified",
                                 "patch": pf.get("patch", "") if isinstance(pf, dict) else "",
+                                "previous_filename": (pf.get("previous_filename") or "")
+                                if isinstance(pf, dict)
+                                else "",
+                                "additions": pf.get("additions") if isinstance(pf, dict) else None,
+                                "deletions": pf.get("deletions") if isinstance(pf, dict) else None,
+                                "changes": pf.get("changes") if isinstance(pf, dict) else None,
                             }
                             for pf in pr_files
                         ]
@@ -2309,6 +2319,62 @@ def _detect_bench_config_routing_lines(diff: str) -> list[str]:
     return matches
 
 
+def _is_content_unchanged_without_patch(f: dict[str, Any]) -> bool:
+    """True when GitHub sent no patch because there is no content change to show.
+
+    A pure rename (``git mv``, ``status == "renamed"``) and a new empty file
+    (``status == "added"``) have no patch because no line changed: GitHub reports
+    ``changes == 0`` (and ``additions == deletions == 0``). An empty file has no
+    content to hide anything in. A pure rename keeps its old content, which may
+    already hold routing lines that become effective at the new path, so the
+    caller must also scan that content (``_renamed_content_has_routing_lines``).
+    Every other missing patch (binary, oversized, or counts not reported) still
+    fails closed.
+
+    The bench-config path check runs before this, on the new path, so a rename
+    *into* a bench-config path is still flagged. A rename *away* from a
+    bench-config path is not flagged, for the same reason a ``removed`` bench
+    config is not: the config at the old path stops applying, which only
+    removes bench routing and cannot add it.
+    """
+    status = f.get("status")
+    if status not in ("renamed", "added"):
+        return False
+    counts = (f.get("additions"), f.get("deletions"), f.get("changes"))
+    # Fail closed unless GitHub explicitly reported zero changed lines.
+    if any(not isinstance(c, int) or isinstance(c, bool) for c in counts):
+        return False
+    return counts == (0, 0, 0)
+
+
+_RENAMED_CONTENT_SCAN_LIMIT = 1_000_000  # bytes; a larger renamed file fails closed
+
+
+def _renamed_content_has_routing_lines(worktree_path: str | None, filename: str) -> bool:
+    """True unless the renamed file at ``filename`` is readable and has no routing line.
+
+    A pure rename carries its old content unchanged to a new path, where routing
+    lines it already held (for example ``docs/example.env`` renamed to ``.env``)
+    could start to apply. The worktree holds the PR head, so the file there is
+    exactly the renamed content. Fails closed (returns True) when there is no
+    worktree, the path resolves outside it, the file cannot be read, or it is
+    larger than ``_RENAMED_CONTENT_SCAN_LIMIT``.
+    """
+    if not worktree_path:
+        return True
+    try:
+        root = Path(worktree_path).resolve()
+        target = (root / filename).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            return True
+        if target.stat().st_size > _RENAMED_CONTENT_SCAN_LIMIT:
+            return True
+        text = target.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return True
+    return bool(_ROUTING_LINE_RE.search(text))
+
+
 async def _is_generated_nodiff_path(worktree_path: str | None, filename: str) -> bool:
     """Return True if the repo itself declares ``filename`` generated/non-diffable.
 
@@ -2700,6 +2766,16 @@ async def _node_fetch_diff(state: ReviewState, config: RunnableConfig) -> dict[s
                 bench_config_changes.append(
                     f"added line modifying bench routing in {filename}: {line}"
                 )
+        elif _is_content_unchanged_without_patch(f) and not (
+            f.get("status") == "renamed"
+            and _renamed_content_has_routing_lines(worktree_path, filename)
+        ):
+            logger.info(
+                "Missing patch content for '%s' ignored for bench-config verification: "
+                "GitHub reports a %s with no changed lines",
+                filename,
+                "pure rename" if f.get("status") == "renamed" else "new empty file",
+            )
         elif await _is_generated_nodiff_path(worktree_path, filename):
             logger.info(
                 "Missing patch content for '%s' ignored for bench-config verification: "

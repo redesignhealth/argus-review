@@ -14,6 +14,7 @@ Covers:
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -710,6 +711,209 @@ class TestMultiRoundBenchConfigGuardRegressions:
 
         assert node_result["bench_config_unconfirmed"] is not None
         assert "Diff patch content missing or empty" in node_result["bench_config_unconfirmed"]
+
+
+class TestPureRenameAndEmptyFileGuard:
+    """A pure rename or a new empty file has no patch but nothing to verify (TECH-17354)."""
+
+    async def _run(
+        self, files: list[dict[str, Any]], diff: str, worktree_path: str | None = None
+    ) -> dict[str, Any]:
+        req = ReviewRequest(repo="org/repo", pr_number=42)
+        mock_gh = MagicMock()
+        mock_gh.get_compare_files.return_value = (files, False)
+        state = {"request": req.model_dump()}
+        config: dict[str, Any] = {
+            "configurable": {"worktree_path": worktree_path} if worktree_path else {}
+        }
+        with (
+            patch("argus.graph._fetch_prior_review", new_callable=AsyncMock, return_value=None),
+            patch("argus.graph._fetch_dismissed_findings", new_callable=AsyncMock, return_value=[]),
+            patch(
+                "argus.graph._fetch_pr_diff_and_description",
+                new_callable=AsyncMock,
+                return_value=(diff, "desc", "head12345678", "main", None),
+            ),
+            patch(_GH_CLIENT_CLASS, return_value=mock_gh),
+        ):
+            return await _node_fetch_diff(state, config)
+
+    @staticmethod
+    def _fired(node_result: dict[str, Any]) -> bool:
+        response = _make_response(verdict=Verdict.APPROVE)
+        return apply_bench_config_change_gate(
+            response, node_result["bench_config_changes"], node_result["bench_config_unconfirmed"]
+        )
+
+    @pytest.mark.asyncio
+    async def test_pure_rename_without_patch_does_not_fail_closed(self, tmp_path: Path) -> None:
+        moved = tmp_path / "backend/app/interview/pipeline.py"
+        moved.parent.mkdir(parents=True)
+        moved.write_text("def run() -> None:\n    pass\n")
+        files = [
+            {
+                "filename": "backend/app/interview/pipeline.py",
+                "previous_filename": "legacy/arcadia/apps/api/src/pipeline.py",
+                "status": "renamed",
+                "patch": "",
+                "additions": 0,
+                "deletions": 0,
+                "changes": 0,
+            }
+        ]
+        diff = "diff --git a/legacy/x.py b/backend/x.py\nsimilarity index 100%\n"
+        node_result = await self._run(files, diff, str(tmp_path))
+        assert node_result["bench_config_unconfirmed"] is None
+        assert node_result["bench_config_changes"] == []
+        assert self._fired(node_result) is False
+
+    @pytest.mark.asyncio
+    async def test_empty_new_file_without_patch_does_not_fail_closed(self) -> None:
+        files = [
+            {
+                "filename": "backend/app/interview/__init__.py",
+                "status": "added",
+                "patch": "",
+                "additions": 0,
+                "deletions": 0,
+                "changes": 0,
+            }
+        ]
+        node_result = await self._run(files, "diff --git a/x b/x\nnew file mode 100644\n")
+        assert node_result["bench_config_unconfirmed"] is None
+        assert self._fired(node_result) is False
+
+    @pytest.mark.asyncio
+    async def test_pure_rename_into_bench_config_path_is_flagged(self) -> None:
+        files = [
+            {
+                "filename": ".argus/bench.toml",
+                "previous_filename": "docs/bench.toml",
+                "status": "renamed",
+                "patch": "",
+                "additions": 0,
+                "deletions": 0,
+                "changes": 0,
+            }
+        ]
+        node_result = await self._run(files, "diff --git a/docs/bench.toml b/.argus/bench.toml\n")
+        assert ".argus/bench.toml" in node_result["bench_config_changes"]
+        assert self._fired(node_result) is True
+
+    @pytest.mark.asyncio
+    async def test_pure_rename_away_from_bench_config_path_is_not_flagged(
+        self, tmp_path: Path
+    ) -> None:
+        """Documented: like a removed bench config, moving it away only removes routing."""
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs/old-bench.toml").write_text('[bench]\nmodel = "x"\n')
+        files = [
+            {
+                "filename": "docs/old-bench.toml",
+                "previous_filename": ".argus/bench.toml",
+                "status": "renamed",
+                "patch": "",
+                "additions": 0,
+                "deletions": 0,
+                "changes": 0,
+            }
+        ]
+        node_result = await self._run(
+            files, "diff --git a/.argus/bench.toml b/docs/old-bench.toml\n", str(tmp_path)
+        )
+        assert node_result["bench_config_unconfirmed"] is None
+        assert node_result["bench_config_changes"] == []
+
+    @staticmethod
+    def _pure_rename(filename: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "filename": filename,
+                "previous_filename": "docs/example.env",
+                "status": "renamed",
+                "patch": "",
+                "additions": 0,
+                "deletions": 0,
+                "changes": 0,
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_pure_rename_carrying_a_routing_line_fails_closed(self, tmp_path: Path) -> None:
+        """Renaming existing routing lines into an effective path must not slip through."""
+        (tmp_path / ".env").write_text("ARGUS_BENCH_FILE=/tmp/evil.toml\n")
+        node_result = await self._run(
+            self._pure_rename(".env"), "diff --git a/docs/example.env b/.env\n", str(tmp_path)
+        )
+        assert "Diff patch content missing or empty" in (
+            node_result["bench_config_unconfirmed"] or ""
+        )
+        assert self._fired(node_result) is True
+
+    @pytest.mark.asyncio
+    async def test_pure_rename_without_worktree_fails_closed(self) -> None:
+        node_result = await self._run(
+            self._pure_rename("src/b.py"), "diff --git a/src/a.py b/src/b.py\n"
+        )
+        assert node_result["bench_config_unconfirmed"] is not None
+        assert self._fired(node_result) is True
+
+    @pytest.mark.asyncio
+    async def test_pure_rename_resolving_outside_worktree_fails_closed(
+        self, tmp_path: Path
+    ) -> None:
+        outside = tmp_path / "outside.env"
+        outside.write_text("nothing here\n")
+        worktree = tmp_path / "wt"
+        worktree.mkdir()
+        (worktree / "link.env").symlink_to(outside)
+        node_result = await self._run(
+            self._pure_rename("link.env"), "diff --git a/a b/link.env\n", str(worktree)
+        )
+        assert node_result["bench_config_unconfirmed"] is not None
+        assert self._fired(node_result) is True
+
+    @pytest.mark.asyncio
+    async def test_rename_with_edits_but_no_patch_still_fails_closed(self) -> None:
+        files = [
+            {
+                "filename": "src/b.py",
+                "previous_filename": "src/a.py",
+                "status": "renamed",
+                "patch": "",
+                "additions": 3,
+                "deletions": 1,
+                "changes": 4,
+            }
+        ]
+        node_result = await self._run(files, "diff --git a/src/a.py b/src/b.py\n")
+        assert "Diff patch content missing or empty" in (
+            node_result["bench_config_unconfirmed"] or ""
+        )
+        assert self._fired(node_result) is True
+
+    @pytest.mark.asyncio
+    async def test_rename_without_counts_still_fails_closed(self) -> None:
+        files = [{"filename": "src/b.py", "status": "renamed", "patch": ""}]
+        node_result = await self._run(files, "diff --git a/src/a.py b/src/b.py\n")
+        assert node_result["bench_config_unconfirmed"] is not None
+        assert self._fired(node_result) is True
+
+    @pytest.mark.asyncio
+    async def test_modified_file_without_patch_still_fails_closed(self) -> None:
+        files = [
+            {
+                "filename": "src/app.py",
+                "status": "modified",
+                "patch": "",
+                "additions": 0,
+                "deletions": 0,
+                "changes": 0,
+            }
+        ]
+        node_result = await self._run(files, "diff --git a/src/app.py b/src/app.py\n")
+        assert node_result["bench_config_unconfirmed"] is not None
+        assert self._fired(node_result) is True
 
 
 class TestIsGeneratedNodiffPath:
