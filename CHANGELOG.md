@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The bench-config guard no longer forces BLOCKING on a pure rename (`git mv` with no content change) or a new empty file such as `__init__.py`. GitHub sends no patch for these, so every PR that moved files unchanged was blocked with a finding no code change could fix. A file now counts as verified only when GitHub reports `status` `renamed` or `added` and zero additions, deletions and changes. Every other missing patch (binary, oversized, counts not reported) still fails closed, and a rename into a bench-config path is still flagged. The file lists from `get_compare_files` and `get_pr_files` now carry `additions`, `deletions` and `changes`.
+- The bench-config guard no longer forces BLOCKING on a pure rename (`git mv` with no content change) or a new empty file such as `__init__.py`. GitHub sends no patch for these, so every PR that moved files unchanged was blocked with a finding no code change could fix. A file now counts as verified only when GitHub reports `status` `renamed` or `added` and zero additions, deletions and changes. A pure rename is exempt only when the renamed file, read from the PR head, holds no bench-routing line (a routing line moved into an effective path such as `.env` stays flagged; no worktree or an unreadable file fails closed). Every other missing patch (binary, oversized, counts not reported) still fails closed, and a rename into a bench-config path is still flagged. The file lists from `get_compare_files` and `get_pr_files` now carry `additions`, `deletions` and `changes`.
 
 ## [1.2.1] - 2026-12-11
 
